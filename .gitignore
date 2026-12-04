@@ -7,6 +7,9 @@ app/build/
 *.aab
 *.log
 
+# 例外：release/ 下有意入库的安装包
+!release/*.apk
+
 # 本机路径（Android SDK 位置，每人不同，不入库）
 local.properties
 
