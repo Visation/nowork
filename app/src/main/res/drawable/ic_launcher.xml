@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用图标「躺平 + 资产上扬」：108dp 画布，主体全部落在中心 66dp 安全圆内（实测最大半径 31.3dp）。
+     纯 vector，无 PNG 密度图；渐变走 <aapt:attr>，aapt2 支持 API 24+，minSdk 26 全覆盖。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 老式（非 adaptive）回退：自带圆角底 + 同一套图形，内容按 1.28 居中放大 -->
+    <path
+        android:pathData="M 24,0 H 84 A 24,24 0 0 1 108,24 V 84 A 24,24 0 0 1 84,108 H 24 A 24,24 0 0 1 0,84 V 24 A 24,24 0 0 1 24,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="6" android:startY="2"
+                android:endX="102" android:endY="106">
+                <item android:offset="0" android:color="#FF1AA08A" />
+                <item android:offset="0.42" android:color="#FF128A76" />
+                <item android:offset="1" android:color="#FF084A41" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M 24,0 H 84 A 24,24 0 0 1 108,24 V 84 A 24,24 0 0 1 84,108 H 24 A 24,24 0 0 1 0,84 V 24 A 24,24 0 0 1 24,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="74" android:centerY="26"
+                android:gradientRadius="54">
+                <item android:offset="0" android:color="#42FFFCF0" />
+                <item android:offset="0.25" android:color="#2BFFFCF0" />
+                <item android:offset="0.5" android:color="#17FFFCF0" />
+                <item android:offset="0.75" android:color="#08FFFCF0" />
+                <item android:offset="1" android:color="#00FFFCF0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group
+        android:name="mark" android:pivotX="54" android:pivotY="54"
+        android:scaleX="1.28" android:scaleY="1.28">
+        <path
+            android:pathData="M 33,70.7 L 56,70.7 L 67,63.2 L 76,47.2"
+            android:strokeColor="#FFF08A3C"
+            android:strokeWidth="8.1"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M 79.5,37.2 L 83.46,52.36 L 66.95,46.58 Z"
+            android:fillColor="#FFF08A3C" />
+        <path
+            android:pathData="M 33,69.5 L 56,69.5 L 67,62 L 76,46"
+            android:strokeColor="#FFFFB74D"
+            android:strokeWidth="7.2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M 79.5,36 L 83.46,51.16 L 66.95,45.38 Z"
+            android:fillColor="#FFFFB74D" />
+        <path
+            android:pathData="M 43,63 L 60.5,63"
+            android:strokeColor="#FFFDF6E8"
+            android:strokeWidth="10.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M 28.1,58.5 a 7.4,7.4 0 0 1 14.8,0 a 7.4,7.4 0 0 1 -14.8,0 Z"
+            android:fillColor="#FFFDF6E8" />
+    </group>
+</vector>

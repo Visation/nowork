@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用图标「躺平 + 资产上扬」：108dp 画布，主体全部落在中心 66dp 安全圆内（实测最大半径 31.3dp）。
+     纯 vector，无 PNG 密度图；渐变走 <aapt:attr>，aapt2 支持 API 24+，minSdk 26 全覆盖。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 曲线暗边：同一条线往下挪 1.2dp、比主线粗 0.9dp，做出厚度（不靠滤镜，纯形状） -->
+    <path
+        android:pathData="M 33,70.7 L 56,70.7 L 67,63.2 L 76,47.2"
+        android:strokeColor="#FFF08A3C"
+        android:strokeWidth="8.1"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M 79.5,37.2 L 83.46,52.36 L 66.95,46.58 Z"
+        android:fillColor="#FFF08A3C" />
+    <!-- 资产曲线：三段折线，先躺平后上扬，末端箭头；最粗的一笔 7.2dp，48dp 下仍清晰 -->
+    <path
+        android:pathData="M 33,69.5 L 56,69.5 L 67,62 L 76,46"
+        android:strokeColor="#FFFFB74D"
+        android:strokeWidth="7.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M 79.5,36 L 83.46,51.16 L 66.95,45.38 Z"
+        android:fillColor="#FFFFB74D" />
+    <!-- 躺平的人：躯干一条长胶囊 + 头一个圆，奶白，压在曲线的平段上 -->
+    <path
+        android:pathData="M 43,63 L 60.5,63"
+        android:strokeColor="#FFFDF6E8"
+        android:strokeWidth="10.5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M 28.1,58.5 a 7.4,7.4 0 0 1 14.8,0 a 7.4,7.4 0 0 1 -14.8,0 Z"
+        android:fillColor="#FFFDF6E8" />
+</vector>

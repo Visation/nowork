@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用图标「躺平 + 资产上扬」：108dp 画布，主体全部落在中心 66dp 安全圆内（实测最大半径 31.3dp）。
+     纯 vector，无 PNG 密度图；渐变走 <aapt:attr>，aapt2 支持 API 24+，minSdk 26 全覆盖。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 对角渐变底：heroTop 128A76 -> heroBottom 0A5A4E，两端各留一档明暗 -->
+    <path
+        android:pathData="M 0,0 H 108 V 108 H 0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="6" android:startY="2"
+                android:endX="102" android:endY="106">
+                <item android:offset="0" android:color="#FF1AA08A" />
+                <item android:offset="0.42" android:color="#FF128A76" />
+                <item android:offset="1" android:color="#FF084A41" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 右上柔光：把视觉重心让给上扬的那一端 -->
+    <path
+        android:pathData="M 0,0 H 108 V 108 H 0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="74" android:centerY="26"
+                android:gradientRadius="54">
+                <item android:offset="0" android:color="#42FFFCF0" />
+                <item android:offset="0.25" android:color="#2BFFFCF0" />
+                <item android:offset="0.5" android:color="#17FFFCF0" />
+                <item android:offset="0.75" android:color="#08FFFCF0" />
+                <item android:offset="1" android:color="#00FFFCF0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 左下极淡压暗：拉开层次，不贴边 -->
+    <path
+        android:pathData="M 0,0 H 108 V 108 H 0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="20" android:centerY="98"
+                android:gradientRadius="50">
+                <item android:offset="0" android:color="#33000000" />
+                <item android:offset="0.35" android:color="#1C000000" />
+                <item android:offset="0.65" android:color="#0D000000" />
+                <item android:offset="1" android:color="#00000000" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用图标「躺平 + 资产上扬」：108dp 画布，主体全部落在中心 66dp 安全圆内（实测最大半径 31.3dp）。
+     纯 vector，无 PNG 密度图；渐变走 <aapt:attr>，aapt2 支持 API 24+，minSdk 26 全覆盖。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Android 13+ 主题图标：单色剪影。人整体抬高 4.5dp，和曲线之间留出可见缝隙，
+         否则主题化后同色会糊成一坨。低版本系统会忽略 <monochrome>，不影响图标显示。 -->
+    <path
+        android:pathData="M 33,69.5 L 56,69.5 L 67,62 L 76,46"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="7.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M 79.5,36 L 83.46,51.16 L 66.95,45.38 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M 43,58.5 L 60.5,58.5"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="10"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
+    <path
+        android:pathData="M 28.4,54 a 7.1,7.1 0 0 1 14.2,0 a 7.1,7.1 0 0 1 -14.2,0 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>
