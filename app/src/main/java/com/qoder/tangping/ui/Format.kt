@@ -145,9 +145,13 @@ fun ratioText(v: Double): String = atMostDigits(v, 2)
  * @param board 这条持仓解析出来的板块；解析不出（代码为空或认不出来）时传 null
  * @param market `board == null` 时的兜底：港股报 3 位，其余 2 位（与 `priceDigitsFor` 同口径）
  */
-fun unitPriceText(v: Double, board: Board?, market: StockMarket? = null): String =
-    if (board != null) publicPrice(v, board)
+fun unitPriceText(v: Double, board: Board?, market: StockMarket? = null): String {
+    val s = if (board != null) publicPrice(v, board)
     else publicPrice(v, if (market == StockMarket.HK_SHARE) 3 else 2)
+    // publicPrice 是对**整串**裁尾零，负值舍到 0 时会留下 "-0.00" → "-0." → "-0"，
+    // 而 A~F 档走 BigDecimal 都是写 0；G 档这一处不规整，同一屏就出现 "-0" 和 "0" 两种写法
+    return if (s == "-0") "0" else s
+}
 
 /** 金额（元）：v4.0 起是四舍五入三位小数。这里以前是 `.toLong()`，1234.5678 会被截成 1234 */
 fun yuan(v: Double): String = Privacy.amount(displayNum(v))

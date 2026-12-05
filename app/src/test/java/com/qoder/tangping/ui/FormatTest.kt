@@ -420,4 +420,24 @@ class FormatTest {
             assertEquals("—", unitPriceText(v, null, StockMarket.HK_SHARE))
         }
     }
+
+    /**
+     * 负零一律写成 0 —— publicPrice 对整串裁尾零，负值舍到 0 会留下 "-0"，
+     * 而金额 / 股数 / 年限 / 倍数 / 比率各档都是写 0，同一屏不该出现两种写法。
+     */
+    @Test
+    fun unitPriceTierNeverShowsNegativeZero() {
+        // 舍入后才变成 0 的负数（不是 -0.0 本身）
+        assertEquals("0", unitPriceText(-0.001, Board.SH_A))
+        assertEquals("0", unitPriceText(-0.0004, Board.HK))
+        // 负零本身，港股 3 位 / 兜底 3 位都要压成 0
+        assertEquals("0", unitPriceText(-0.0, Board.HK))
+        assertEquals("0", unitPriceText(-0.0, null, StockMarket.HK_SHARE))
+        assertEquals("0", unitPriceText(-0.0, Board.SH_A))
+        // 非零负数照常带负号，规整不能把符号吃掉
+        assertEquals("-1.25", unitPriceText(-1.25, Board.SH_A))
+        assertEquals("-0.01", unitPriceText(-0.01, Board.SH_A))
+        // 正零仍是 0，没被误伤
+        assertEquals("0", unitPriceText(0.0, Board.SH_A))
+    }
 }
