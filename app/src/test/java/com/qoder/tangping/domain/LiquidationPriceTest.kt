@@ -494,7 +494,7 @@ class LiquidationPriceTest {
             assertEquals("成交单价是公开行情，照常显示", "210", numText(210.0))
             assertEquals("股数是公开行情，照常显示", "100", numText(e.shares))
             assertEquals("现价照常显示", "120", numText(e.pricePerShare))
-            assertEquals("百分比永远不掩码", "+75.000%", signedPct(dev))
+            assertEquals("百分比永远不掩码", "+75.00%", signedPct(dev))
         } finally {
             Privacy.hideAmounts = false
         }

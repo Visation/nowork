@@ -1309,8 +1309,8 @@ private fun MinutePctAxis(axis: MinuteAxis) {
     }
 }
 
-/** 轴上那一格 0 就写「0.000%」——signedPct 会给 +0.000%，摆在基线旁边读着像涨了似的（v4.0 跟着三位小数对齐） */
-private fun pctAxisText(v: Double): String = if (abs(v) < 0.005) "0.000%" else signedPct(v)
+/** 轴上那一格 0 就写「0.00%」——signedPct 会给 +0.00%，摆在基线旁边读着像涨了似的（跟着百分比那档两位小数对齐） */
+private fun pctAxisText(v: Double): String = if (abs(v) < 0.005) "0.00%" else signedPct(v)
 
 /** x 轴时刻：标签摆到那一笔真正的中心位置上（比例用同一个 [slotCenterX] 算），左右两头贴边不裁字 */
 @Composable

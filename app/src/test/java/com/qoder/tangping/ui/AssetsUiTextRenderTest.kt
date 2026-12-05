@@ -51,10 +51,10 @@ class AssetsUiTextRenderTest {
         assertEquals("2026-11-11", cells[0].second)
         assertEquals("1.200万", cells[1].second)
         assertEquals("1.000万", cells[2].second)
-        assertEquals("+2,000.000元 +20.000%", cells[3].second)
+        assertEquals("+2,000.000元 +20.00%", cells[3].second)
         // 亏的那一天：金额带负号、百分比照实
         val down = timelineDays(c)[2]
-        assertEquals("−1,000.000元 -10.000%", timelineReadoutCells(down)[3].second)
+        assertEquals("−1,000.000元 -10.00%", timelineReadoutCells(down)[3].second)
     }
 
     @Test
@@ -66,7 +66,7 @@ class AssetsUiTextRenderTest {
         val cells = timelineReadoutCells(noCost)
         assertEquals("没填成本", cells[2].second)
         assertEquals("算不了", cells[3].second)
-        listOf("0.000万", "0.000元", "+0.000%").forEach { assertFalse(cells[3].second.contains(it)) }
+        listOf("0.000万", "0.000元", "+0.00%").forEach { assertFalse(cells[3].second.contains(it)) }
         // 市值是脏数：写「查不到」而不是 0
         assertEquals("查不到", timelineReadoutCells(TimelineDay(0, "2026-11-20", Double.NaN, 10_000.0))[1].second)
     }
@@ -103,7 +103,7 @@ class AssetsUiTextRenderTest {
             val cells = timelineReadoutCells(day)
             assertEquals(Privacy.MASK, cells[1].second)
             assertEquals(Privacy.MASK, cells[2].second)
-            assertEquals("+" + Privacy.MASK + " +20.000%", cells[3].second)
+            assertEquals("+" + Privacy.MASK + " +20.00%", cells[3].second)
             // 刻度那一列也是金额，同样掩
             ax.ticks.forEach { assertEquals(Privacy.MASK, wan(it)) }
             // 差额那句里的三个金额全掩，百分比与笔数不受影响
@@ -111,7 +111,7 @@ class AssetsUiTextRenderTest {
             assertTrue(note.contains(Privacy.MASK))
             assertFalse(note.contains("1.500万"))
             assertTrue(note.contains("2 笔"))
-            assertEquals("+20.000%", signedPct(day.pnlPct!!))
+            assertEquals("+20.00%", signedPct(day.pnlPct!!))
         } finally {
             Privacy.hideAmounts = false
         }

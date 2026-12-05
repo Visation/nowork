@@ -2,6 +2,9 @@ package com.qoder.tangping.ui
 
 import com.qoder.tangping.data.CityTarget
 import com.qoder.tangping.data.Settings
+import com.qoder.tangping.data.StockMarket
+import com.qoder.tangping.domain.Board
+import com.qoder.tangping.domain.publicPrice
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,11 +16,16 @@ import org.junit.Test
  * 金额 / 数字的**展示**格式回归。
  *
  * v4.0 口径（用户原话「数字部分四舍五入留三位小数」「计算的时候不省略，只是在展示的时候忽略单位，
- * 数字部分留小数三位」）：元 / 万 / 亿 / 原币 / 百分比全部走同一个「HALF_UP 固定三位小数」，
+ * 数字部分留小数三位」）：元 / 万 / 亿 / 原币全部走同一个「HALF_UP 固定三位小数」，
  * 末尾 0 保留；舍入只发生在这层，domain 里那些双精度数值一位都不许动。
  *
+ * 之后按语义分档：金额仍是定长三位（A 档），百分比改两位（B 档），股数 / 年限 / 倍数 / 比率改成
+ * 「至多 N 位去尾零」（C~F 档），单价委托 `publicPrice`（G 档）。成列的数字靠定长对齐小数点，
+ * 散在句子里的数字定长只会多一截没人读的尾数。
+ *
  * 历史教训照旧钉住：早期 wan() 用 `trimEnd('.', '0')` 把 650 万剪成 65 万、1000 万剪成「1,万」——
- * 现在小数位是定长的，末尾 0 本来就要留着，那个坑从根上没了，所以这里改成钉「单位换算不丢数字」。
+ * 金额档小数位是定长的，末尾 0 本来就要留着，那个坑从根上没了；而 C~F 档的去尾零**只**动小数部分，
+ * 整数位不许碰，见 [trailingZeroTrimNeverEatsIntegerDigits]。
  */
 class FormatTest {
 
@@ -59,13 +67,13 @@ class FormatTest {
         }
     }
 
-    // ===== 2. 百分比：默认档改成三位，digits == 0 仍是整数百分比 =====
+    // ===== 2. 百分比：默认档是两位，digits == 0 仍是整数百分比 =====
 
     @Test
     fun percentHelpers() {
-        assertEquals("52.300%", pct(0.523))
-        assertEquals("+30.000%", signedPct(30.0))
-        assertEquals("-25.000%", signedPct(-25.0))
+        assertEquals("52.30%", pct(0.523))
+        assertEquals("+30.00%", signedPct(30.0))
+        assertEquals("-25.00%", signedPct(-25.0))
         // digits 参数语义没变：0 这一档照旧不带小数点
         assertEquals("52%", pct(0.523, digits = 0))
         assertEquals("100%", pct(1.0, digits = 0))
@@ -77,7 +85,7 @@ class FormatTest {
         assertFalse(displayNum(1.0, digits = 99).contains("E"))
     }
 
-    // ===== 3. v4.0 新增：固定三位 =====
+    // ===== 3. v4.0 新增：金额档固定三位 =====
 
     @Test
     fun displayAlwaysCarriesThreeDecimals() {
@@ -90,7 +98,7 @@ class FormatTest {
         assertEquals("1.200万", wan(12_000.0))
         assertEquals("2.345亿", wan(234_500_000.0))
         assertEquals("1,234.000元", wan(1234.0))
-        assertEquals("+20.000%", signedPct(20.0))
+        // 百分比另归 B 档（两位），见 percentHelpers
         assertEquals("2.345", amountNum(2.3452))
     }
 
@@ -100,7 +108,7 @@ class FormatTest {
         val v = 0.1 + 0.2
         assertNotEquals("前提：双精度本身确实带尾巴", "0.3", v.toString())
         assertEquals("0.300", displayNum(v))
-        assertEquals("30.000%", pct(v))
+        assertEquals("30.00%", pct(v))
     }
 
     // ===== 4. HALF_UP 边界（含负数与刚好进位） =====
@@ -146,9 +154,9 @@ class FormatTest {
         assertEquals(Privacy.MASK, yuan(1234.5678))
         assertEquals(Privacy.MASK, amountNum(1234.5678))
         assertEquals(Privacy.MASK, wan(9.9995))
-        // 百分比不受掩码影响，而且同样是三位
-        assertEquals("52.300%", pct(0.523))
-        assertEquals("+20.000%", signedPct(20.0))
+        // 百分比不受掩码影响，而且是两位
+        assertEquals("52.30%", pct(0.523))
+        assertEquals("+20.00%", signedPct(20.0))
         // 符号在外面自己加，金额那半边走 wan 的唯一出口
         assertEquals("+" + Privacy.MASK, signedWan(12_000.0))
         assertEquals("−" + Privacy.MASK, signedWan(-12_000.0))
@@ -262,10 +270,10 @@ class FormatTest {
         assertFalse(wan(Double.MAX_VALUE).contains("E"))
         // pct 要先乘 100，MAX_VALUE 会把它顶成 ∞ —— 那也得是占位符，不能是 "—%" 这种半截
         assertEquals("—", pct(Double.MAX_VALUE))
-        // signedPct 不再乘 100，所以它只会得到一长串真实数字：不崩、不科学计数法、照样三位
+        // signedPct 不再乘 100，所以它只会得到一长串真实数字：不崩、不科学计数法、照样两位
         val sp = signedPct(Double.MAX_VALUE)
         assertTrue(sp.startsWith("+") && sp.endsWith("%") && !sp.contains("E"))
-        assertTrue("小数位照样三位：$sp", sp.endsWith(".000%"))
+        assertTrue("小数位照样两位：$sp", sp.endsWith(".00%"))
     }
 
     /** 负的零不该写成 "-0.000" —— 页面上读着像欠了钱 */
@@ -273,5 +281,143 @@ class FormatTest {
     fun negativeZeroIsPlainZero() {
         assertEquals("0.000", displayNum(-0.0))
         assertEquals("0.000元", wan(-0.0))
+    }
+
+    // ===== 9. C / D / E / F 档：至多 N 位去尾零 =====
+
+    @Test
+    fun sharesTierKeepsAtMostTwoDecimals() {
+        assertEquals("1,000", sharesText(1000.0))
+        assertEquals("100.5", sharesText(100.5))
+        assertEquals("0.5", sharesText(0.5))
+        assertEquals("1,234.57", sharesText(1234.5678))
+        assertEquals("0", sharesText(0.0))
+    }
+
+    @Test
+    fun yearsTierKeepsAtMostOneDecimal() {
+        assertEquals("3", yearsText(3.0))
+        assertEquals("0.5", yearsText(0.5))
+        // 1.25 在一位上正好是一半 → HALF_UP 进位，不是银行家舍入的 1.2
+        assertEquals("1.3", yearsText(1.25))
+        assertEquals("0", yearsText(0.0))
+    }
+
+    @Test
+    fun multipleTierKeepsAtMostTwoDecimals() {
+        assertEquals("1.5", multipleText(1.5))
+        assertEquals("2", multipleText(2.0))
+        assertEquals("12.35", multipleText(12.3456))
+    }
+
+    @Test
+    fun ratioTierKeepsAtMostTwoDecimals() {
+        assertEquals("2.5", ratioText(2.5))
+        assertEquals("2.55", ratioText(2.55))
+        assertEquals("3", ratioText(3.0))
+    }
+
+    /**
+     * 去尾零**只**许动小数部分。v2.7 的 wan() 就是拿 `trimEnd('.', '0')` 剪整串，
+     * 把 650 万剪成 65 万、1000 万剪成「1,万」的 —— 整数位的 0 一个都不许少。
+     */
+    @Test
+    fun trailingZeroTrimNeverEatsIntegerDigits() {
+        assertEquals("650", sharesText(650.0))
+        assertEquals("1,000", sharesText(1000.0))
+        assertEquals("1,000,000", sharesText(1e6))
+        assertEquals("10", yearsText(10.0))
+        assertEquals("100", multipleText(100.0))
+        // 全 0 的小数部分要连小数点一起收掉，不能留个孤零零的「1,000.」
+        assertFalse(sharesText(1000.0).endsWith("."))
+        assertFalse(yearsText(10.0).endsWith("."))
+        // 极大的数不崩、不出科学计数法
+        val huge = sharesText(Double.MAX_VALUE)
+        assertTrue("不该短到把数吃掉：$huge", huge.length > 300)
+        assertFalse("不该出现科学计数法：$huge", huge.contains("E"))
+        assertFalse("不该出现科学计数法：$huge", huge.contains("e"))
+        // 负数按绝对值进位
+        assertEquals("-1.3", yearsText(-1.25))
+    }
+
+    /** C~F 档的脏数口径与金额档一致：非有限给占位符，负零写成 0 */
+    @Test
+    fun variableTiersHandleDirtyNumbers() {
+        listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY).forEach { v ->
+            assertEquals("—", sharesText(v))
+            assertEquals("—", yearsText(v))
+            assertEquals("—", multipleText(v))
+            assertEquals("—", ratioText(v))
+        }
+        assertEquals("0", sharesText(-0.0))
+        assertEquals("0", yearsText(-0.0))
+    }
+
+    // ===== 10. G 档：单价委托 publicPrice，与行情卡逐字一致 =====
+
+    /**
+     * 单价必须和行情卡（`Quote.publicPrice`）**逐字**一样，否则同一个现价就又多一种写法。
+     * 这里对同一组 (v, board) 两边各算一次直接比 —— 委托实现的话这个断言是恒成立的。
+     */
+    @Test
+    fun unitPriceTierMatchesPublicPrice() {
+        val boards = listOf(
+            Board.SH_A, Board.SZ_A, Board.STAR, Board.CHINEXT,
+            Board.SH_FUND, Board.SZ_FUND, Board.SH_BOND, Board.SZ_BOND,
+            Board.HK, Board.US
+        )
+        val values = listOf(1234.5, 2.675, 417.8, 0.5, 1000.0, 1e6, 12.3456, 0.0)
+        boards.forEach { b ->
+            values.forEach { v ->
+                assertEquals("board=$b v=$v", publicPrice(v, b), unitPriceText(v, b))
+            }
+        }
+    }
+
+    /** 港股 / 可转债报 3 位，其余 2 位 —— G 档跟着板块走 */
+    @Test
+    fun unitPriceTierFollowsBoardDigits() {
+        assertEquals("417.8", unitPriceText(417.8, Board.HK))
+        assertEquals("417.8", unitPriceText(417.8, Board.SH_A))
+        // 刻意避开 x.xx5 这类正好压在舍入边界上的值：publicPrice 按 double 二进制真值舍入，
+        // 那种值上「该进还是该舍」不该由本测试去断言（一致性由 unitPriceTierMatchesPublicPrice 钉住）
+        assertEquals("1.235", unitPriceText(1.23456, Board.HK))
+        assertEquals("1.23", unitPriceText(1.23456, Board.SH_A))
+        assertEquals("1.235", unitPriceText(1.23456, Board.SZ_BOND))
+    }
+
+    /** G 档按 publicPrice 口径**不带千分位**（一致性优先于千分位） */
+    @Test
+    fun unitPriceTierHasNoThousandsSeparator() {
+        assertEquals("1234.5", unitPriceText(1234.5, Board.SH_A))
+        assertEquals("1000000", unitPriceText(1e6, Board.SH_A))
+        assertFalse(unitPriceText(1234.5, Board.SH_A).contains(","))
+    }
+
+    /** 代码认不出来（board == null）时按市场兜底：港股 3 位，其余 2 位 */
+    @Test
+    fun unitPriceTierFallsBackByMarket() {
+        assertEquals("1.235", unitPriceText(1.23456, null, StockMarket.HK_SHARE))
+        assertEquals("1.23", unitPriceText(1.23456, null, StockMarket.US_SHARE))
+        assertEquals("1.23", unitPriceText(1.23456, null, StockMarket.A_SHARE))
+        // 连市场都没有（理论上不该发生）就按 2 位，不崩
+        assertEquals("1.23", unitPriceText(1.23456, null))
+    }
+
+    /** 行情价是公开数据：单价不套金额掩码，隐藏金额时照常显示 */
+    @Test
+    fun unitPriceTierIsNotMasked() {
+        Privacy.hideAmounts = true
+        assertEquals("1234.5", unitPriceText(1234.5, Board.SH_A))
+        assertEquals("417.8", unitPriceText(417.8, Board.HK))
+    }
+
+    /** G 档的脏数口径：publicPrice 自己就吐占位符 */
+    @Test
+    fun unitPriceTierHandlesDirtyNumbers() {
+        listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY).forEach { v ->
+            assertEquals("—", unitPriceText(v, Board.SH_A))
+            assertEquals("—", unitPriceText(v, null, StockMarket.HK_SHARE))
+        }
     }
 }

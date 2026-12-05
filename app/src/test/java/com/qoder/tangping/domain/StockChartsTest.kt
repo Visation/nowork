@@ -340,7 +340,7 @@ class StockChartsTest {
         assertEquals("−1.200万", signedWan(pnl))
         assertEquals("1.200万", wan(abs(pnl)))
         assertEquals("12,000.000", amountNum(abs(pnl)))
-        assertEquals("-60.000%", signedPct(-60.0))
+        assertEquals("-60.00%", signedPct(-60.0))
         try {
             Privacy.hideAmounts = true
             // 柱子上直接标的那个数、市场小卡上的原币数、值轴刻度全部成掩码
@@ -350,8 +350,8 @@ class StockChartsTest {
             assertEquals(Privacy.MASK, wan(12_345.0))
             assertEquals(Privacy.MASK, amountNum(abs(pnl)))
             // 百分比一个字符都不变（v2.7 口径：图上的 pct / signedPct 不受影响）
-            assertEquals("-60.000%", signedPct(-60.0))
-            assertEquals("+60.000%", signedPct(60.0))
+            assertEquals("-60.00%", signedPct(-60.0))
+            assertEquals("+60.00%", signedPct(60.0))
         } finally {
             Privacy.hideAmounts = false
         }

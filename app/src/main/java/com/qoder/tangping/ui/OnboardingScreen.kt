@@ -257,7 +257,7 @@ private fun GoalStep(
         KeyRow("家庭每月开销", wan(cost))
         KeyRow("家庭每年开销", wan(cost * 12))
         Text(
-            "开销会按配置里的通胀率（默认 ${displayNum(base.settings.inflation)}%）逐年上浮，" +
+            "开销会按配置里的通胀率（默认 ${ratioText(base.settings.inflation)}%）逐年上浮，" +
                     "所以后面年份要花的钱比今天多。",
             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
         )

@@ -106,7 +106,7 @@ class ReportTest {
         // 只有股票时就是 1500 相对昨收 1400 → +7.1%
         val stockOnly = data.copy(entries = data.entries.filter { it.categoryId == Builtins.STOCK })
         val stockRows = buildReport(stockOnly, computePlan(stockOnly), today, "x").sections.last().rows
-        assertEquals("+7.143%", stockRows.first().note)
+        assertEquals("+7.14%", stockRows.first().note)
         Privacy.hideAmounts = true
         val masked = spec().sections.last().rows
         assertEquals(signedPct(total.pct!!), masked.first().note)
@@ -323,20 +323,20 @@ class ReportTest {
 
         val a = rows.first { it.label == "A股盈亏（1 笔）" }
         assertEquals("+5.000万", a.value)
-        assertEquals("比例 +50.000% · 市值 15.000万", a.note)
+        assertEquals("比例 +50.00% · 市值 15.000万", a.note)
         val h = rows.first { it.label == "港股盈亏（1 笔）" }
         assertEquals("+2.700万", h.value)
-        assertEquals("比例 +60.000% · 市值 7.200万 · 原币 HK\$80,000.000", h.note)
-        assertEquals("比例 +40.000% · 市值 2.940万 · 原币 \$4,200.000",
+        assertEquals("比例 +60.00% · 市值 7.200万 · 原币 HK\$80,000.000", h.note)
+        assertEquals("比例 +40.00% · 市值 2.940万 · 原币 \$4,200.000",
             rows.first { it.label == "美股盈亏（1 笔）" }.note)
 
         // 区间收益那行：四个区间各给百分比，金额在 value 上（今日）
         assertEquals("+1.000万", rows.first { it.label == "A股区间收益" }.value)
-        assertEquals("今日 +7.143% · 本周 +5.634% · 本月 +7.143% · 本年 +14.504%",
+        assertEquals("今日 +7.14% · 本周 +5.63% · 本月 +7.14% · 本年 +14.50%",
             rows.first { it.label == "A股区间收益" }.note)
-        assertEquals("今日 +5.263% · 本周 +5.263% · 本月 +8.108% · 本年 +33.333%",
+        assertEquals("今日 +5.26% · 本周 +5.26% · 本月 +8.11% · 本年 +33.33%",
             rows.first { it.label == "港股区间收益" }.note)
-        assertEquals("今日 +5.000% · 本周 +5.000% · 本月 +7.692% · 本年 +40.000%",
+        assertEquals("今日 +5.00% · 本周 +5.00% · 本月 +7.69% · 本年 +40.00%",
             rows.first { it.label == "美股区间收益" }.note)
     }
 
@@ -349,8 +349,8 @@ class ReportTest {
         assertFalse("掩码后不该有「万」：$text", text.contains("万"))
         assertFalse("掩码后不该有「元」：$text", text.contains("元"))
         assertEquals("••••", rows.first { it.label == "A股盈亏（1 笔）" }.value.replace("+", ""))
-        assertTrue("比例要留着：$text", text.contains("+50.000%") && text.contains("+60.000%") && text.contains("+40.000%"))
-        assertTrue("区间百分比要留着", text.contains("本年 +33.333%") && text.contains("今日 +7.143%"))
+        assertTrue("比例要留着：$text", text.contains("+50.00%") && text.contains("+60.00%") && text.contains("+40.00%"))
+        assertTrue("区间百分比要留着", text.contains("本年 +33.33%") && text.contains("今日 +7.14%"))
         assertTrue("原币那一份也得是掩码，只留币种符号", text.contains("原币 HK\$••••"))
         assertFalse("币种单位不能写成带「元」的词", text.contains("美元") || text.contains("港元"))
     }

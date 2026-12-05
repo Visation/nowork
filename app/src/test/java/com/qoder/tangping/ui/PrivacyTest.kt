@@ -8,7 +8,7 @@ import org.junit.Test
 /**
  * v2.7 隐藏金额：金额一律变掩码，**百分比必须照常显示**（用户就是要把百分比给别人看）。
  * Privacy 是全局快照状态，每个用例跑完都要复位，免得污染别的测试。
- * v4.0 只动了显示精度：这些期望值里的数字全变成四舍五入固定三位（`52.300%`、`650.000万`），
+ * v4.0 只动了显示精度：金额是四舍五入固定三位（`650.000万`），百分比是两位（`52.30%`），
  * 掩码口径一个字没动，`digits = 0` 那一档也照旧给整数百分比。
  */
 class PrivacyTest {
@@ -32,10 +32,10 @@ class PrivacyTest {
     @Test
     fun percentagesSurviveHiding() {
         Privacy.hideAmounts = true
-        assertEquals("52.300%", pct(0.523))
+        assertEquals("52.30%", pct(0.523))
         assertEquals("100%", pct(1.0, digits = 0))
-        assertEquals("+30.000%", signedPct(30.0))
-        assertEquals("-25.000%", signedPct(-25.0))
+        assertEquals("+30.00%", signedPct(30.0))
+        assertEquals("-25.00%", signedPct(-25.0))
     }
 
     @Test

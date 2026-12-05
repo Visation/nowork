@@ -185,7 +185,7 @@ fun onboardingVerdict(plan: Plan): String {
  * 只换**展示**：[onboardingVerdict] 里那些比较（progress 分段、surplus 正负）
  * 仍然吃 domain 算出来的全精度 double，没有一处为了显示提前舍入。
  *
- * 入参 `v` 已经是百分数（7.143 → 7.143%），[pct] 收的是比例，所以这里除回 100；
+ * 入参 `v` 已经是百分数（7.143 → 7.14%），[pct] 收的是比例，所以这里除回 100；
  * 这一来一回是恒等的（100 是精确的二进制倍数），不会额外引入舍入。
  */
 private fun pctOf(v: Double): String = pct(v / 100.0)

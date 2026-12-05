@@ -350,6 +350,8 @@ private fun LiquidateDialog(
     val s = data.settings
     val isStock = e.hasCustomLiquidationPrice()
     val tag = e.currency.tag()
+    // 现价要跟行情卡一个写法，所以单价走 G 档；代码认不出来时按市场兜底位数
+    val board = parseTicker(e.code, e.market)?.board
     // 取到现价就先按现价填着；没现价留空，逼用户先填成交价（老口径在这种持仓上本来就清不了）
     var priceText by remember(e.id) {
         mutableStateOf(if (e.pricePerShare > 0.0 && e.pricePerShare.isFinite()) numText(e.pricePerShare) else "")
@@ -375,12 +377,12 @@ private fun LiquidateDialog(
         !isStock -> "按本金全部赎回。"
         e.shares <= 0.0 -> "这笔股票还没填股数，算不出能卖多少股 —— 补上股数再清仓。"
         ref != null ->
-            "把 ${displayNum(e.shares)} 股全部卖出，成交价自己填（$tag / 股）。" +
-                    "现价 ${tag}${displayNum(ref)}" +
+            "把 ${sharesText(e.shares)} 股全部卖出，成交价自己填（$tag / 股）。" +
+                    "现价 ${tag}${unitPriceText(ref, board, e.market)}" +
                     (if (e.priceTime.isNotBlank()) "（${e.priceTime}）" else "（还没刷新过）") +
                     "，非交易时段拿回来的是昨收，可以改成你实际成交的那个价。"
         else ->
-            "${displayNum(e.shares)} 股，但这只股票还没取到现价 —— 必须先手填实际成交价才能清仓，" +
+            "${sharesText(e.shares)} 股，但这只股票还没取到现价 —— 必须先手填实际成交价才能清仓，" +
                     "不会拿买入成本当成卖出价。"
     }
 
@@ -563,13 +565,13 @@ private fun EntryCard(
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Pill(
-                        "${e.currency.tag()} ${displayNum(e.pricePerShare)} 现价",
+                        "${e.currency.tag()} ${unitPriceText(e.pricePerShare, board, e.market)} 现价",
                         background = c.grid,
                         foreground = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "${displayNum(e.shares)} 股 = ${amountNum(mv)} ${e.currency.tag()}",
+                        "${sharesText(e.shares)} 股 = ${amountNum(mv)} ${e.currency.tag()}",
                         fontSize = 12.sp, style = moneyStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -588,7 +590,7 @@ private fun EntryCard(
                 if (cps != null && delta != null) {
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        "每股成本 ${e.currency.tag()}${displayNum(cps)} · 买入总成本 ${amountNum(e.amount)} ${e.currency.tag()}" +
+                        "每股成本 ${e.currency.tag()}${unitPriceText(cps, board, e.market)} · 买入总成本 ${amountNum(e.amount)} ${e.currency.tag()}" +
                                 " · 盈亏 ${if (delta >= 0) "+" else "−"}${yuan(abs(delta))} ${e.currency.tag()}" +
                                 (if (e.currency != Currency.CNY) "（≈ ${wan(e.amount * fxOf(e.currency, s))} 成本）" else ""),
                         fontSize = 11.sp, style = moneyStyle,
@@ -608,8 +610,8 @@ private fun EntryCard(
                     val perShare = e.amount / e.shares
                     val gap = if (perShare < e.pricePerShare) e.pricePerShare / perShare else perShare / e.pricePerShare
                     Text(
-                        "⚠ 成本栏除以 ${displayNum(e.shares)} 股得到每股 ${e.currency.tag()}${displayNum(perShare)}，" +
-                                "和现价 ${e.currency.tag()}${displayNum(e.pricePerShare)} 差了 ${displayNum(gap)} 倍 —— " +
+                        "⚠ 成本栏除以 ${sharesText(e.shares)} 股得到每股 ${e.currency.tag()}${unitPriceText(perShare, board, e.market)}，" +
+                                "和现价 ${e.currency.tag()}${unitPriceText(e.pricePerShare, board, e.market)} 差了 ${multipleText(gap)} 倍 —— " +
                                 "很可能是把「每股买入价」填进了总成本栏（不然盈亏会算成一个虚高的正数），进「编辑」可一键换算。",
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.error
                     )
@@ -638,7 +640,7 @@ private fun EntryCard(
                 )
             }
             if (e.annualRate > 0) tags.add("年化 ${e.annualRate}%")
-            if (e.years > 0) tags.add("${displayNum(e.years)} 年")
+            if (e.years > 0) tags.add("${yearsText(e.years)} 年")
             if (e.monthlyAdd > 0) tags.add("每月 +${amountNum(e.monthlyAdd)}")
             if (e.canLiquidate() && e.fundSource != FundSource.NEW_MONEY) {
                 tags.add("资金来源：${e.fundSource.label()}")
@@ -706,7 +708,7 @@ private fun EntryCard(
                 val head = when {
                     matured -> "已于 $due 到期"
                     due != null -> "$due 到期（还剩 $left 天）"
-                    else -> "${displayNum(e.years)} 年后"
+                    else -> "${yearsText(e.years)} 年后"
                 }
                 val growPart = if (matured) "" else "（增值 ${wan(maturity - value)}）"
                 val addPart = if (e.monthlyAdd > 0 && e.years > 0) {
@@ -2048,8 +2050,8 @@ private fun EntryDialog(
                     }
                     if (d.costLooksLikePerShare()) {
                         Text(
-                            "⚠ 现在的总成本 ${displayNum(d.amount)} 除以 ${displayNum(d.shares)} 股 = 每股 ${displayNum(d.amount / d.shares)}，" +
-                                    "和现价 ${displayNum(d.pricePerShare)} 完全不是一个量级，多半是填串了。",
+                            "⚠ 现在的总成本 ${displayNum(d.amount)} 除以 ${sharesText(d.shares)} 股 = 每股 ${unitPriceText(d.amount / d.shares, ticker?.board, d.market)}，" +
+                                    "和现价 ${unitPriceText(d.pricePerShare, ticker?.board, d.market)} 完全不是一个量级，多半是填串了。",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.error
                         )
                         LinkText(
@@ -2201,7 +2203,7 @@ private fun EntryDialog(
                     val matured = due != null && left != null && left <= 0L
                     val body = "≈ ${wan(d.maturityCny(settings, today))}"
                     val head = when {
-                        due == null -> "${displayNum(d.years)} 年后，本息合计"
+                        due == null -> "${yearsText(d.years)} 年后，本息合计"
                         matured -> "已于 $due 到期，本息合计"
                         else -> "$due 到期（还剩 $left 天），本息合计"
                     }

@@ -234,7 +234,7 @@ class OnboardingTest {
     /**
      * 万/亿短格式：不能重蹈 v1.7 那个「650 万显示成 65 万」的覆辙。
      * v4.0 起引导页也走全站展示口径（HALF_UP 固定三位小数、单位只是后缀），
-     * 所以这里只更新**显示字面量**：`650 万` → `650.000万`、`7.1%` → `7.143%`，
+     * 所以这里只更新**显示字面量**：`650 万` → `650.000万`、`7.1%` → `7.14%`，
      * 「不许吃掉有效数字」这条断言本身一个字没削弱。
      */
     @Test
@@ -245,7 +245,7 @@ class OnboardingTest {
         )
         val text = onboardingVerdict(plan)
         assertTrue("650 万不能被写成 65 万：$text", text.contains("650.000万"))
-        assertTrue("进度也别多一位少一位：$text", text.contains("7.143%"))
+        assertTrue("进度也别多一位少一位：$text", text.contains("7.14%"))
     }
 
     /**
@@ -274,7 +274,7 @@ class OnboardingTest {
         Privacy.hideAmounts = true
         try {
             val text = onboardingVerdict(plan)
-            assertTrue("进度百分比要照常显示：$text", text.contains("7.143%"))
+            assertTrue("进度百分比要照常显示：$text", text.contains("7.14%"))
             assertTrue("金额要变掩码：$text", text.contains("还差 ${Privacy.MASK}"))
             assertFalse("掩码时不该漏出真实金额：$text", text.contains("650.000万"))
             assertFalse("元档也不能漏：$text", text.contains("805.588元"))
