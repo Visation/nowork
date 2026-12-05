@@ -85,6 +85,30 @@ class FormatTest {
         assertFalse(displayNum(1.0, digits = 99).contains("E"))
     }
 
+    /**
+     * 负值舍到 0 之后不能还留着负号：`-0.001` 舍成 `0.00`，写成 `-0.00%` 读着像跌了；
+     * 走势页坐标轴那一格本来就是 `0.00%`，同一屏不该出现两种写法。
+     */
+    @Test
+    fun signedPctNeverShowsNegativeZero() {
+        // 舍入后才变成 0 的负数（不是 -0.0 本身）：两位定长下 |v| < 0.005 全落在这一格
+        listOf(
+            -0.0001, -0.0004, -0.0004999, -0.0005, -0.001, -0.004, -0.004999,
+            -1e-9, -1e-300, -Double.MIN_VALUE
+        ).forEach { assertEquals("signedPct($it)", "0.00%", signedPct(it)) }
+        // 负零本身与正零同形，都不带符号
+        assertEquals("0.00%", signedPct(-0.0))
+        assertEquals("0.00%", signedPct(0.0))
+        // 舍入后不是 0 的负数照常带负号，规整不能把符号吃掉（-0.005 刚好进位成 -0.01%）
+        assertEquals("-0.01%", signedPct(-0.005))
+        assertEquals("-0.01%", signedPct(-0.01))
+        assertEquals("-1.25%", signedPct(-1.25))
+        assertEquals("-1,234.50%", signedPct(-1234.5))
+        // 正值照旧带 + 号
+        assertEquals("+0.01%", signedPct(0.005))
+        assertEquals("+30.00%", signedPct(30.0))
+    }
+
     // ===== 3. v4.0 新增：金额档固定三位 =====
 
     @Test

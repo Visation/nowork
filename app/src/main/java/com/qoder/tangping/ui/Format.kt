@@ -184,8 +184,13 @@ fun pct(v: Double, digits: Int = PCT_DIGITS): String {
 }
 
 /** 涨跌幅：v 已经是百分数（如 1.23 → +1.23%）。没有 `digits` 参数，调用点一律吃两位定长 */
-fun signedPct(v: Double): String =
-    if (!v.isFinite()) NO_NUMBER else (if (v >= 0) "+" else "-") + displayNum(abs(v), PCT_DIGITS) + "%"
+fun signedPct(v: Double): String {
+    if (!v.isFinite()) return NO_NUMBER
+    val s = displayNum(abs(v), PCT_DIGITS)
+    // 符号按**舍入后**的数值判定：-0.001 舍成 0.00 之后不能还留着负号（"-0.00%" 读着像跌了），
+    // 舍成 0 就是没涨跌，不带符号 —— 与走势页坐标轴上那一格 "0.00%" 同一写法
+    return if (s.none { it in '1'..'9' }) s + "%" else (if (v >= 0) "+" else "-") + s + "%"
+}
 
 /**
  * 带正负号的「万/亿」，图表上直接标在柱子旁边的盈亏数字用。
