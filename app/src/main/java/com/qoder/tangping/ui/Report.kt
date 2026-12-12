@@ -46,7 +46,7 @@ data class ReportSpec(
 
 fun buildReport(data: AppData, plan: Plan, today: LocalDate, stamp: String): ReportSpec {
     val s = data.settings
-    val total = data.entries.sumOf { it.valueCny(s) }
+    val total = data.entries.sumOf { it.currentValueCny(s, today) }
 
     // 没设目标线时 target / progress / gapToTarget 全是 0，照原样写进报表就成了「完成度 0%、还差 0 元」
     val progressRows = listOfNotNull(
@@ -111,7 +111,7 @@ fun buildReport(data: AppData, plan: Plan, today: LocalDate, stamp: String): Rep
     }
 
     val byCategory = data.categories.map { c ->
-        c.label to data.entries.filter { it.categoryId == c.id }.sumOf { it.valueCny(s) }
+        c.label to data.entries.filter { it.categoryId == c.id }.sumOf { it.currentValueCny(s, today) }
     }.filter { it.second > 0 }.sortedByDescending { it.second }.take(5)
     val allocationRows = byCategory.map { (label, v) ->
         ReportRow(label, wan(v), note = if (total > 0) pct(v / total) else "—")

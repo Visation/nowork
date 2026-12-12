@@ -7,6 +7,9 @@ import androidx.compose.runtime.setValue
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 @Serializable
@@ -90,6 +93,14 @@ object Builtins {
 
 fun newId(): String = UUID.randomUUID().toString().take(12)
 
+/** 今天的日期文本（`yyyy-MM-dd`）。只给 data 层盖章用，测算一律由调用方注入 today */
+internal fun todayStamp(): String = LocalDate.now().toString()
+
+/** 把没写创建时间的条目补上 [date]；已经有值的一律不动（导入的备份保留原值） */
+fun AppData.withCreatedAtFilled(date: String): AppData =
+    if (entries.none { it.createdAt.isBlank() }) this
+    else copy(entries = entries.map { if (it.createdAt.isBlank()) it.copy(createdAt = date) else it })
+
 @Serializable
 data class AssetEntry(
     val id: String = newId(),
@@ -122,6 +133,15 @@ data class AssetEntry(
      * 永远走「现价 vs 行情基准」（`gainsByMarketValue()`），存进去日期也一分不变，只作为一个记录备查的买入日。
      */
     val startDate: String = "",
+    /**
+     * 条目创建时间（v4.1，`yyyy-MM-dd`）。**空串 = 未记录**，旧文件里没有这个键，读进来就是空串。
+     *
+     * 只在没填 [startDate] 时管一件事：按月累加的**第一个累加日 = 创建次月的 1 号**。
+     * 新增条目由 [Repo] 落盘时自动盖上当天日期；旧条目在首次读取时按 `data.json` 的最后修改时间
+     * 补记一次并写回文件（[Store.load]），之后不再随后续保存漂移。
+     * 展示值只算不写回 [amount]，所以这个字段不影响本金、盈亏、清仓回款与汇率折算。
+     */
+    val createdAt: String = "",
     val market: StockMarket = StockMarket.A_SHARE,
     /** 股票代码：600519 / 688111 / 00700 / AAPL，可带 sh/sz/hk/us 前缀 */
     val code: String = "",
@@ -514,7 +534,7 @@ class Store(context: Context) {
             null
         }
         if (raw != null) {
-            decodeBackup(raw)?.let { return it }
+            decodeBackup(raw)?.let { return fillCreatedAt(it) }
             val kept = quarantine(raw)
             loadWarning = if (kept == null)
                 "数据文件格式无法识别，而且没留档成功，本次改动会重写 $FILE。"
@@ -524,12 +544,31 @@ class Store(context: Context) {
         val legacy = prefs.getString(LEGACY, null)
         if (legacy != null) {
             decode(legacy)?.let {
-                save(it)
+                val filled = it.withCreatedAtFilled(todayStamp())
+                save(filled)
                 prefs.edit().remove(LEGACY).apply()
-                return it
+                return filled
             }
         }
         return AppData()
+    }
+
+    /**
+     * 旧条目没有创建时间（v4.1 之前写的文件、别的设备导出的备份）：
+     * 按 `data.json` 的最后修改时间近似补记一次，并**立刻写回文件固定**。
+     * 写回去之后条目里就有值了，之后每次保存都不会再改 —— 否则 mtime 每次保存都变，
+     * 补记出来的日期会跟着文件一起漂，累加期数就永远算不准。
+     */
+    private fun fillCreatedAt(data: AppData): AppData {
+        if (data.entries.none { it.createdAt.isBlank() }) return data
+        // mtime 取不到（0）或比「现在」还晚（系统时钟被改过）时退回今天，绝不拿 1970 那种日期去算期数
+        val ms = main.lastModified()
+        val stamp = runCatching {
+            Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault()).toLocalDate()
+        }.getOrNull()?.takeIf { ms > 0L && !it.isAfter(LocalDate.now()) }?.toString() ?: todayStamp()
+        val filled = data.withCreatedAtFilled(stamp)
+        save(filled)
+        return filled
     }
 
     /** 解析不了时保住原始字节，返回留档文件 */
@@ -652,8 +691,11 @@ class Repo(private val store: Store) {
     var data: AppData
         get() = state.value
         set(value) {
-            state.value = value
-            store.save(value)
+            // 新增条目（资产页、引导页、清仓回款…）都在这里落盘：没写创建时间的按当天盖一个。
+            // 导入的备份同理 —— 文件里已经带了的原样保留，为空的按导入时刻补记。
+            val stamped = value.withCreatedAtFilled(todayStamp())
+            state.value = stamped
+            store.save(stamped)
         }
 
     fun edit(f: (AppData) -> AppData) {
