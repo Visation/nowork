@@ -23,6 +23,7 @@ import com.qoder.tangping.domain.AuthMethod
 import com.qoder.tangping.domain.LockEnv
 import com.qoder.tangping.domain.authMethodFor
 import com.qoder.tangping.domain.credentialFallbackInPrompt
+import com.qoder.tangping.domain.shouldRelockOnStop
 
 /**
  * 应用级指纹锁（v2.5）。
@@ -125,10 +126,22 @@ class LockGate(private val activity: ComponentActivity) {
         session.lock()
     }
 
-    /** 宿主 onStop：除了系统密码页盖在上面这种情况，一律重新上锁 */
+    /** 宿主 onStop：除了系统密码页 / 文件选择器盖在上面这两种情况，一律重新上锁 */
     fun onHostStopped() {
-        if (session.credentialScreenInFlight) return
+        if (!shouldRelockOnStop(session.credentialScreenInFlight, pickerInFlight)) return
         lock()
+    }
+
+    /**
+     * v4.1.2：外部文件选择器（SAF 备份/恢复）在途标记。
+     * 选择器盖在上面时宿主走 onStop，若重锁，回前台先弹指纹、设置页离开 composition，
+     * rememberLauncherForActivityResult 的回调被丢弃 → 备份 0 字节。launch 前置位、回调清位。
+     */
+    var pickerInFlight by mutableStateOf(false)
+        private set
+
+    fun markPickerInFlight(inFlight: Boolean) {
+        pickerInFlight = inFlight
     }
 
     @RequiresApi(Build.VERSION_CODES.P)

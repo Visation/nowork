@@ -8,12 +8,20 @@ import java.util.Locale
 
 /** 手动备份 / 恢复：通过系统的文件选择器读写 JSON，不申请任何存储权限 */
 object Backup {
-    fun export(context: Context, uri: Uri, data: AppData): Boolean = try {
-        val out = context.contentResolver.openOutputStream(uri)
-        out?.use { it.write(Store.encode(data).toByteArray(Charsets.UTF_8)) }
-        out != null
-    } catch (e: Exception) {
-        false
+    fun export(context: Context, uri: Uri, data: AppData): Boolean {
+        return try {
+            val bytes = Store.encode(data).toByteArray(Charsets.UTF_8)
+            // v4.1.2：空内容绝不落盘（避免留下 0 字节「假备份」）；写完 flush 确保落地
+            if (bytes.isEmpty()) return false
+            val out = context.contentResolver.openOutputStream(uri)
+            out?.use {
+                it.write(bytes)
+                it.flush()
+            }
+            out != null
+        } catch (e: Exception) {
+            false
+        }
     }
 
     fun import(context: Context, uri: Uri): AppData? = try {

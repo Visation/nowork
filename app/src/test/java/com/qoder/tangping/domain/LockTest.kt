@@ -138,6 +138,15 @@ class LockTest {
     }
 
     @Test
+    fun backgroundRelocksExceptWhileTheFilePickerIsInFlight() {
+        // v4.1.2：SAF 备份/恢复在途豁免重锁，否则回前台重锁会丢 SAF 回调（0 字节备份）
+        assertFalse(shouldRelockOnStop(false, true))
+        assertFalse(shouldRelockOnStop(true, true))
+        assertTrue(shouldRelockOnStop(false, false))
+        assertFalse(shouldRelockOnStop(true, false))
+    }
+
+    @Test
     fun categoryDeleteMessageMentionsCountAndSecondVerification() {
         val withEntries = categoryDeleteMessage("基金", 3)
         assertTrue(withEntries.contains("「基金」"))

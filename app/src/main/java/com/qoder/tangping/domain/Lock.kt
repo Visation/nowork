@@ -136,10 +136,14 @@ const val AUTH_RETRY_HINT = "没认出这枚指纹，换个角度再按一次"
 
 /**
  * 切到后台要不要重新上锁。
- * 唯一的例外：系统「确认锁屏密码」页面正盖在上面（它会让宿主 Activity 走 onStop），
+ * 例外一：系统「确认锁屏密码」页面正盖在上面（它会让宿主 Activity 走 onStop），
  * 这时候不能上锁，否则密码验对了也进不来。
+ * 例外二（v4.1.2）：系统文件选择器（SAF 备份/恢复）在途。选择器盖在上面时宿主同样走 onStop，
+ * 若此时重锁，回前台会先弹指纹、设置页离开 composition，SAF 的回调随之被丢弃——
+ * 备份文件已被选择器创建却没人写入（0 字节）。在途豁免只覆盖选择器这一段，回调即清位。
  */
-fun shouldRelockOnStop(credentialScreenInFlight: Boolean): Boolean = !credentialScreenInFlight
+fun shouldRelockOnStop(credentialScreenInFlight: Boolean, pickerInFlight: Boolean = false): Boolean =
+    !credentialScreenInFlight && !pickerInFlight
 
 /** 删除类目二次验证弹窗的正文 */
 fun categoryDeleteMessage(label: String, entryCount: Int): String = buildString {

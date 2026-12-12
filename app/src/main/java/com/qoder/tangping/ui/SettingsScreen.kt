@@ -51,6 +51,7 @@ fun SettingsScreen(repo: Repo, onStartOnboarding: () -> Unit = {}) {
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
+        gate.markPickerInFlight(false)   // v4.1.2：选择器已回，恢复回前台重锁口径
         status = when {
             uri == null -> "已取消备份"
             Backup.export(context, uri, repo.data) -> "已备份到：${uri.lastPathSegment ?: uri}"
@@ -60,6 +61,7 @@ fun SettingsScreen(repo: Repo, onStartOnboarding: () -> Unit = {}) {
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
+        gate.markPickerInFlight(false)
         val loaded = uri?.let { Backup.import(context, it) }
         when {
             uri == null -> status = "已取消恢复"
@@ -472,12 +474,18 @@ fun SettingsScreen(repo: Repo, onStartOnboarding: () -> Unit = {}) {
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
-                    onClick = { exportLauncher.launch(Backup.suggestedFileName()) },
+                    onClick = {
+                        gate.markPickerInFlight(true)   // v4.1.2：选择器在途豁免回前台重锁，保住 SAF 回调
+                        exportLauncher.launch(Backup.suggestedFileName())
+                    },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp)
                 ) { Text("备份到文件", fontSize = 13.sp) }
                 OutlinedButton(
-                    onClick = { importLauncher.launch(jsonTypes) },
+                    onClick = {
+                        gate.markPickerInFlight(true)
+                        importLauncher.launch(jsonTypes)
+                    },
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp)
                 ) { Text("从文件恢复", fontSize = 13.sp) }
