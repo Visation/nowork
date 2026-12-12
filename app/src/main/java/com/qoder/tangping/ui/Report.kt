@@ -7,12 +7,12 @@ import com.qoder.tangping.data.Currency
 import com.qoder.tangping.data.FlowCycle
 import com.qoder.tangping.domain.GainPeriod
 import com.qoder.tangping.domain.Plan
+import com.qoder.tangping.domain.currentValueCny
 import com.qoder.tangping.domain.gainsByMarketValue
 import com.qoder.tangping.domain.periodTotal
 import com.qoder.tangping.domain.startDateOrNull
 import com.qoder.tangping.domain.stockMarketGroups
 import com.qoder.tangping.domain.todayGainLabelFor
-import com.qoder.tangping.domain.valueCny
 import java.time.LocalDate
 
 /**
