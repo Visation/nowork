@@ -721,8 +721,12 @@ private fun EntryCard(
                                 (if (e.startDateOrNull() != null) "，从今天到到期日" else "") + "）"
                     }
                 } else ""
+                // v4.1.1：零利率 / 不计息时明说「没有利息可复利」，避免误以为预览漏算复利
+                val rateNote = if (!matured && e.monthlyAdd > 0 &&
+                    (e.annualRate <= 0.0 || e.interestMode == InterestMode.NONE)
+                ) "（未设利率，仅累加每月新增）" else ""
                 Text(
-                    "$head 本息合计 ${wan(maturity)}$growPart$addPart",
+                    "$head 本息合计 ${wan(maturity)}$growPart$addPart$rateNote",
                     fontSize = 12.sp, lineHeight = 17.sp, color = c.positive, style = moneyStyle
                 )
             } else if (e.annualRate > 0 && e.categoryId != Builtins.STOCK) {

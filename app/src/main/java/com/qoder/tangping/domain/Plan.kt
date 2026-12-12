@@ -438,33 +438,43 @@ fun AssetEntry.yearsToMaturity(today: LocalDate): Double = monthsToMaturity(toda
  * 本金与每月新增用同一个时钟：存了一年、期限三年的定期，账上这 10 万已经含了一年的利息，
  * 到期只该再滚两年，而不是又滚三年；定投那半截同样只滚剩下的月份。
  * 已到期 → 期限 0，本息就是当前这笔钱（不再往上画饼）。
- * 其余公式与 [maturityCny] 相同；没填存入日期 → 与 [maturityCny]（v3.4）逐分相同，
- * 所以旧数据的「到期本息预估」不会因升级而变。
+ * 其余公式与 [maturityCny] 相同；没参与按月累加的条目没填存入日期时与
+ * [maturityCny]（v3.4）逐分相同，所以旧数据的「到期本息预估」不会因升级而变。
  *
- * v4.1 起参与按月累加的条目（[accruesMonthly]）改成「**当前值 + 剩余月份**」：
+ * v4.1 起参与按月累加的条目（[accruesMonthly]）从**当前值**继续滚，不再从本金重滚整段：
  * 当前值里已经含了历史累加的每月新增与利息，再从本金滚一遍就把同一笔钱数了两遍。
+ * v4.1.1 起预览与按月滚存模型（需求 §4.2）**同一条链**：复利 = 当前值按月复利滚剩余月数
+ * + 每月新增按月复利滚入（增长年金闭式）；单利 = 不含累计利息的基数继续加新增、
+ * 利息按基数逐月计提不滚入；不计息 / 年利率 0 = 当前值 + 剩余月份 × 每月新增。
  * 没参与累加的条目（股票、没填每月新增）一个数字都不变，仍走下面这段 v3.5 原式。
  */
 fun AssetEntry.maturityCny(s: Settings, today: LocalDate): Double {
     if (!accruesMonthly()) return maturityCnyV35(s, today)
     val base = accruedValueRaw(today)
-    val term = yearsToMaturity(today)
+    val months = monthsToMaturity(today)
     val r = annualRate / 100.0
-
-    val principal = when {
-        r <= 0.0 -> base
-        interestMode == InterestMode.COMPOUND -> base * (1.0 + r).pow(term)
-        interestMode == InterestMode.NONE -> base
-        else -> base * (1.0 + r * term)
-    }
     val rm = if (interestMode == InterestMode.NONE) 0.0 else r / 12.0
-    val months = term * 12.0
-    val adds = when {
-        monthlyAdd <= 0.0 || months <= 0.0 -> 0.0
-        rm > 0.0 -> monthlyAdd * ((1.0 + rm).pow(months) - 1.0) / rm
-        else -> monthlyAdd * months
+    val a = monthlyAdd
+    val raw = when {
+        months <= 0.0 -> base
+        interestMode == InterestMode.COMPOUND && rm > 0.0 -> {
+            // V_k = V_{k-1}×(1+rm) + A 的闭式：当前值滚剩余月数 + 每月新增年金
+            val g = (1.0 + rm).pow(months)
+            base * g + if (a > 0.0) a * (g - 1.0) / rm else 0.0
+        }
+        interestMode == InterestMode.SIMPLE && rm > 0.0 -> {
+            // 单利：计息基数不含累计利息。今天的基数 B0 = 本金 + 已累加期数×A，
+            // 已计提利息 = 当前值 - B0；未来每月利息 = 当月基数×rm，基数只加 A 不滚利息。
+            val n = accrualPeriods(today).toDouble()
+            val b0 = amount + n * a
+            val i0 = base - b0
+            val bEnd = b0 + months * a
+            val iFuture = rm * (months * b0 + a * months * (months - 1.0) / 2.0)
+            bEnd + i0 + iFuture
+        }
+        else -> base + a * months
     }
-    return toCny(principal + adds, currency, s)
+    return toCny(raw, currency, s)
 }
 
 /** v3.5 的原式：只滚「今天 → 到期日」剩下的那截期限，从本金起算 */

@@ -305,10 +305,13 @@ class StartDateTest {
     }
 
     @Test
-    fun maturityValueAndLegacyOneAgreeWhenNoStartDate() {
+    fun maturityPreviewFollowsMonthlyRecurrenceWhenNoStartDate() {
         val plain = dep(years = 3.0, monthlyAdd = 5000.0, mode = InterestMode.COMPOUND, rate = 3.0)
-        assertEquals("没填存入日：两个式子必须一个数字都不差",
-            plain.maturityCny(s), plain.maturityCny(s, friday), 0.0)
+        // v4.1.1：预览与按月滚存同链 —— 从当前值（没填日期 = 0 期 = 本金）逐月 V=V×(1+rm)+A
+        var v = 100_000.0
+        repeat(36) { v = v * (1 + 0.03 / 12) + 5000.0 }
+        assertEquals("没填存入日：预览 = 按月复利递推 36 期",
+            v, plain.maturityCny(s, friday), 1e-6)
         val d = dep(start = "2026-06-01", years = 3.0, monthlyAdd = 1000.0, rate = 0.0, mode = InterestMode.NONE)
         // 不计息 + 每月新增：v3.4 按整段 36 个月算，v3.5 只按剩下的约 30.4 个月算
         assertEquals(100_000.0 + 1000.0 * 36, d.maturityCny(s), 0.5)
@@ -415,11 +418,12 @@ class StartDateTest {
         assertTrue(computePlan(d, monday).maturityTotal > computePlan(d, friday).maturityTotal)
         // 实测钉住（10 万不计息 + 每月 1,000、20 万单利 3% 于 2026-06-01 存 3 年 + 每月 1,000、
         // 5 万单利 3% 于 2020-01-01 存 3 年已到期）：v3.4 一律从今天滚满整段 = 446,120.56；
-        // v4.1 那笔填了日期的先把已过去的 5 期补进当前值（207,525），到期预估 = 当前值 + 剩余月份
+        // v4.1.1 填了日期的那笔先把已过去的 5 期补进当前值（207,525），预览再按单利同链
+        // 继续滚剩余月份（基数不含累计利息），不再用「本金按年单利」的混合式
         assertEquals(446_120.56, plain.maturityCny(s) + dated.maturityCny(s) + done.maturityCny(s), 0.5)
-        assertEquals(440_772.82, p.maturityTotal, 0.5)
-        assertEquals(254_772.82, dated.maturityCny(s, friday), 0.5)
-        assertEquals(440_982.61, computePlan(d, monday).maturityTotal, 0.5)
+        assertEquals(440_554.41, p.maturityTotal, 0.5)
+        assertEquals(254_554.41, dated.maturityCny(s, friday), 0.5)
+        assertEquals(440_763.01, computePlan(d, monday).maturityTotal, 0.5)
         assertTrue(dated.maturityCny(s, friday) < dated.maturityCny(s))
         assertTrue(p.maturityTotal < plain.maturityCny(s) + dated.maturityCny(s) + done.maturityCny(s))
     }

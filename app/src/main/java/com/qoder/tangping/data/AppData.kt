@@ -710,7 +710,16 @@ class Repo(private val store: Store) {
     /** 用备份覆盖当前数据；返回覆盖前的留档文件名（没有则 null） */
     fun importData(loaded: AppData): String? {
         val kept = store.archiveBeforeImport()
-        data = loaded
+        // v4.1.1：备份缺创建时间（如 v4.0 导出的旧备份）时，保留本机同 id 条目已有的
+        // 创建时间，避免导入把累加历史清零（补记成导入当天会丢掉已过月份）。
+        val old = data.entries.associateBy { it.id }
+        val merged = loaded.copy(entries = loaded.entries.map { e ->
+            if (e.createdAt.isBlank()) {
+                val keep = old[e.id]?.createdAt?.takeIf { it.isNotBlank() }
+                if (keep != null) e.copy(createdAt = keep) else e
+            } else e
+        })
+        data = merged
         return kept
     }
 
