@@ -1,9 +1,18 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+// 稳定签名：读取构建机本地签名配置（不入仓库）。配置存在时 debug/release 均用同一证书，
+// 保证版本升级可覆盖安装；配置缺失时回退默认 debug 签名（仅限未授权构建机）。
+val signingPropsFile = file(System.getenv("TANGPING_SIGNING_PROPS") ?: "/Users/mr.cang/autowonder_executors/signing/signing.properties")
+val signingProps = Properties()
+if (signingPropsFile.exists()) signingPropsFile.inputStream().use { signingProps.load(it) }
+val hasStableSigning = signingProps.getProperty("storeFile") != null
 
 android {
     namespace = "com.qoder.tangping"
@@ -17,10 +26,25 @@ android {
         versionName = "4.1"
     }
 
+    signingConfigs {
+        if (hasStableSigning) {
+            create("stable") {
+                storeFile = file(signingProps.getProperty("storeFile"))
+                storePassword = signingProps.getProperty("storePassword")
+                keyAlias = signingProps.getProperty("keyAlias")
+                keyPassword = signingProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
-        getByName("debug") { isMinifyEnabled = false }
+        getByName("debug") {
+            isMinifyEnabled = false
+            if (hasStableSigning) signingConfig = signingConfigs.getByName("stable")
+        }
         getByName("release") {
             isMinifyEnabled = false
+            if (hasStableSigning) signingConfig = signingConfigs.getByName("stable")
         }
     }
 
