@@ -231,6 +231,16 @@ fun currencyLabel(c: Currency): String = when (c) {
 fun AssetEntry.valueCny(s: Settings): Double =
     toCny(if (shares > 0 && pricePerShare > 0) shares * pricePerShare else amount, currency, s)
 
+/**
+ * **展示用当前值**（折算人民币，v4.1）：参与按月累加的条目走「已经补算到今天」的余额，
+ * 其余条目（股票、没填每月新增的、连创建时间都没有的旧条目）与 [valueCny] 逐位相同。
+ *
+ * 总额、资产列表、类目合计、分享报表都走这一个出口，所以「总额 = 各条目展示值之和」恒成立。
+ * 只算不写回 `amount`：本金、盈亏、清仓回款、汇率折算仍然读 [valueCny] / [costCny]。
+ */
+fun AssetEntry.currentValueCny(s: Settings, today: LocalDate): Double =
+    if (accruesMonthly()) toCny(accruedValueRaw(today), currency, s) else valueCny(s)
+
 /** 每月自动新增（折算人民币/月） */
 fun AssetEntry.monthlyAddCny(s: Settings): Double = toCny(monthlyAdd, currency, s)
 
@@ -430,8 +440,35 @@ fun AssetEntry.yearsToMaturity(today: LocalDate): Double = monthsToMaturity(toda
  * 已到期 → 期限 0，本息就是当前这笔钱（不再往上画饼）。
  * 其余公式与 [maturityCny] 相同；没填存入日期 → 与 [maturityCny]（v3.4）逐分相同，
  * 所以旧数据的「到期本息预估」不会因升级而变。
+ *
+ * v4.1 起参与按月累加的条目（[accruesMonthly]）改成「**当前值 + 剩余月份**」：
+ * 当前值里已经含了历史累加的每月新增与利息，再从本金滚一遍就把同一笔钱数了两遍。
+ * 没参与累加的条目（股票、没填每月新增）一个数字都不变，仍走下面这段 v3.5 原式。
  */
 fun AssetEntry.maturityCny(s: Settings, today: LocalDate): Double {
+    if (!accruesMonthly()) return maturityCnyV35(s, today)
+    val base = accruedValueRaw(today)
+    val term = yearsToMaturity(today)
+    val r = annualRate / 100.0
+
+    val principal = when {
+        r <= 0.0 -> base
+        interestMode == InterestMode.COMPOUND -> base * (1.0 + r).pow(term)
+        interestMode == InterestMode.NONE -> base
+        else -> base * (1.0 + r * term)
+    }
+    val rm = if (interestMode == InterestMode.NONE) 0.0 else r / 12.0
+    val months = term * 12.0
+    val adds = when {
+        monthlyAdd <= 0.0 || months <= 0.0 -> 0.0
+        rm > 0.0 -> monthlyAdd * ((1.0 + rm).pow(months) - 1.0) / rm
+        else -> monthlyAdd * months
+    }
+    return toCny(principal + adds, currency, s)
+}
+
+/** v3.5 的原式：只滚「今天 → 到期日」剩下的那截期限，从本金起算 */
+private fun AssetEntry.maturityCnyV35(s: Settings, today: LocalDate): Double {
     val rawBase = if (shares > 0 && pricePerShare > 0) shares * pricePerShare else amount
     if (years <= 0.0) return toCny(rawBase, currency, s)
     val r = annualRate / 100.0
@@ -752,17 +789,18 @@ private fun project(
 }
 
 /**
- * 汇总一版计划。`today` 只影响 v3.5 新增的「到期本息总账」——
- * 填了存入日期的那些笔，总账里那份与持仓卡片走的是同一个 `maturityCny(s, today)`。
+ * 汇总一版计划。`today` 决定两件事：
+ * · v3.5 的「到期本息总账」—— 填了存入日期的那些笔，总账里那份与持仓卡片走的是同一个 `maturityCny(s, today)`；
+ * · v4.1 的按月累加 —— 总额与各判据用的是「补算到今天」的 [currentValueCny]。
  * 默认值写在签名里（调用点不填 = 取当天），函数体内不读时钟，测试一律显式注入 today。
- * 没填存入日期的条目（= 所有旧数据）与 `today` 无关，逐分等于 v3.4。
+ * 没填存入日期、也没有创建时间的条目（= 所有旧数据）与 `today` 无关，逐分等于 v3.4 / v4.0。
  */
 fun computePlan(data: AppData, today: LocalDate = LocalDate.now()): Plan {
     val s = data.settings
     // 所有判据都走同一个 Ctx，省得「推荐岁数」和「攒钱策略」两套口径各算一遍基础量
-    val cx = ctxOf(data)
+    val cx = ctxOf(data, today)
 
-    val totalNow = data.entries.sumOf { it.valueCny(s) }
+    val totalNow = data.entries.sumOf { it.currentValueCny(s, today) }
     val maturityTotal = data.entries.sumOf { it.maturityCny(s, today) }
     val target = cx.target
     val targetSource = targetSourceOf(s)
@@ -841,7 +879,7 @@ fun computePlan(data: AppData, today: LocalDate = LocalDate.now()): Plan {
         val lower = (s.annualReturn - 1.0).coerceAtLeast(0.0)
         if (lower >= s.annualReturn) null
         else {
-            val scx = ctxOf(data.copy(settings = s.copy(annualReturn = lower)))
+            val scx = ctxOf(data.copy(settings = s.copy(annualReturn = lower)), today)
             val sRec = recommendLieFlat(scx)
             val sBase = sRec ?: check(scx, s.currentAge, withSeries = false)
             StressView(
@@ -908,8 +946,9 @@ fun checkLieFlatAt(
     data: AppData,
     startAge: Int,
     monthlyAddOverride: Double? = null,
-    extraYearly: Double = 0.0
-): LieFlatCheck = check(ctxOf(data), startAge, monthlyAddOverride, extraYearly)
+    extraYearly: Double = 0.0,
+    today: LocalDate = LocalDate.now()
+): LieFlatCheck = check(ctxOf(data, today), startAge, monthlyAddOverride, extraYearly)
 
 /** 一次算好、反复要用的一组基础量（推荐岁数要逐年试几十次，别每次重算资产合计） */
 private class Ctx(
@@ -947,9 +986,9 @@ private fun kidTotalNow(s: Settings): Double {
     return s.children.sumOf { c -> annual * (s.kidFundUntilAge - c.age).coerceAtLeast(0) }
 }
 
-private fun ctxOf(data: AppData): Ctx {
+private fun ctxOf(data: AppData, today: LocalDate): Ctx {
     val s = data.settings
-    val totalNow = data.entries.sumOf { it.valueCny(s) }
+    val totalNow = data.entries.sumOf { it.currentValueCny(s, today) }
     val emergencyWant = emergencyOf(s)
     val kidWant = kidTotalNow(s)
     // 预留不能超过手上真有的钱：先保应急金，再保教育金，剩下的才是可支取本金。
@@ -1052,7 +1091,8 @@ private fun check(
  * 按当前资产、每月新增和开销，最早几岁可以开始躺平（首月够花、且不会提前见底）。
  * 从当前年龄逐年往后试；到 planUntilAge 前一年还不满足则 null。
  */
-fun recommendLieFlat(data: AppData): LieFlatCheck? = recommendLieFlat(ctxOf(data))
+fun recommendLieFlat(data: AppData, today: LocalDate = LocalDate.now()): LieFlatCheck? =
+    recommendLieFlat(ctxOf(data, today))
 
 private fun recommendLieFlat(cx: Ctx): LieFlatCheck? {
     val age = earliestAge(cx) ?: return null
@@ -1100,15 +1140,19 @@ private fun lifetimeSeries(cx: Ctx, startAge: Int, draw: LieFlatCheck): List<Yea
 }
 
 /** 如果从现在起每月再多攒 extraMonthly 元（或每年多攒 extraYearly 元），最早几岁能躺 */
-fun earliestLieFlatAge(data: AppData, extraMonthly: Double = 0.0, extraYearly: Double = 0.0): Int? =
-    earliestAge(ctxOf(data), extraMonthly, extraYearly)
+fun earliestLieFlatAge(
+    data: AppData,
+    extraMonthly: Double = 0.0,
+    extraYearly: Double = 0.0,
+    today: LocalDate = LocalDate.now()
+): Int? = earliestAge(ctxOf(data, today), extraMonthly, extraYearly)
 
 /**
  * 想在 age 岁躺平，每月还得在现有基础上再多存多少（元/月，二分出来的近似值）。
  * 已经够花、或者今年就躺（多存已来不及）则返回 null。
  */
-fun requiredExtraMonthlyAddFor(data: AppData, age: Int): Double? =
-    requiredExtraMonthlyAddFor(ctxOf(data), age)
+fun requiredExtraMonthlyAddFor(data: AppData, age: Int, today: LocalDate = LocalDate.now()): Double? =
+    requiredExtraMonthlyAddFor(ctxOf(data, today), age)
 
 private fun requiredExtraMonthlyAddFor(cx: Ctx, age: Int): Double? {
     if (age <= cx.s.currentAge) return null
@@ -1117,8 +1161,8 @@ private fun requiredExtraMonthlyAddFor(cx: Ctx, age: Int): Double? {
 }
 
 /** 同上，但按「每年一次性多存一笔」（年终奖、分红、卖资产）反解 */
-fun requiredExtraYearlyAddFor(data: AppData, age: Int): Double? =
-    requiredExtraYearlyAddFor(ctxOf(data), age)
+fun requiredExtraYearlyAddFor(data: AppData, age: Int, today: LocalDate = LocalDate.now()): Double? =
+    requiredExtraYearlyAddFor(ctxOf(data, today), age)
 
 private fun requiredExtraYearlyAddFor(cx: Ctx, age: Int): Double? {
     if (age <= cx.s.currentAge) return null
@@ -1181,8 +1225,8 @@ data class LieFlatStrategy(
  * 目标岁数取「配置里的计划岁数」+「比推算结果再早 1/3/5 年」，每个都给每月、每年两种补法；
  * 另外反向给一张「每月固定多攒 500/1000/2000/5000，能提前到几岁」的表。
  */
-fun lieFlatStrategy(data: AppData): LieFlatStrategy {
-    val cx = ctxOf(data)
+fun lieFlatStrategy(data: AppData, today: LocalDate = LocalDate.now()): LieFlatStrategy {
+    val cx = ctxOf(data, today)
     val s = cx.s
     val base = earliestAge(cx)
     val targets = buildList {
@@ -1213,10 +1257,11 @@ fun lieFlatStrategy(data: AppData): LieFlatStrategy {
     )
 }
 
-/** 每个分类的合计（人民币），按插入顺序 */
-fun categoryTotals(data: AppData): List<Pair<String, Double>> =
+/** 每个分类的合计（人民币），按插入顺序。口径与总额一致：参与累加的条目走展示用当前值 */
+fun categoryTotals(data: AppData, today: LocalDate = LocalDate.now()): List<Pair<String, Double>> =
     data.categories.map { cat ->
-        cat.label to data.entries.filter { it.categoryId == cat.id }.sumOf { it.valueCny(data.settings) }
+        cat.label to data.entries.filter { it.categoryId == cat.id }
+            .sumOf { it.currentValueCny(data.settings, today) }
     }
 
 

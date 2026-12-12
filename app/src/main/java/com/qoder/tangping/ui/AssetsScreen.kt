@@ -62,8 +62,10 @@ fun AssetsScreen(repo: Repo) {
     val gate = LocalLockGate.current
 
     val c = appColors
+    // v4.1：按月累加要一个「今天」作参照。remember 不带 key = 本次组合内固定一天，不会因日期翻页自触发重算
+    val today = remember { java.time.LocalDate.now() }
     val list = data.entries.filter { it.categoryId == catId }
-    val catTotal = list.sumOf { it.valueCny(s) }
+    val catTotal = list.sumOf { it.currentValueCny(s, today) }
     val stockWithCode = if (cat.isStock) list.filter { it.code.isNotBlank() } else emptyList()
     val scope = rememberCoroutineScope()
 
@@ -104,7 +106,7 @@ fun AssetsScreen(repo: Repo) {
                         wan(catTotal), Modifier.weight(1f), fontSize = 27.sp, fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary, style = moneyStyle
                     )
-                    val allTotal = data.entries.sumOf { it.valueCny(s) }
+                    val allTotal = data.entries.sumOf { it.currentValueCny(s, today) }
                     Text(
                         // 全部资产都是 0 时不能算 0/0，那会显示成 NaN%
                         "占全部资产 ${pct(if (allTotal > 0.0) catTotal / allTotal else 0.0)}",
@@ -289,7 +291,7 @@ fun AssetsScreen(repo: Repo) {
     deleting?.let { d ->
         DeleteConfirm(
             what = "这笔资产记录",
-            detail = "「${d.name}」 · ${wan(d.valueCny(s))}",
+            detail = "「${d.name}」 · ${wan(d.currentValueCny(s, today))}",
             warning = if (d.monthlyAdd > 0)
                 "它还带着每月自动新增 ${amountNum(d.monthlyAdd)}，删除后首页的达标时间会一起变化。"
             else "删除后首页的总资产、走势和每月可支取都会立即重算。",
@@ -522,7 +524,7 @@ private fun EntryCard(
     val isStock = e.categoryId == Builtins.STOCK
     // 存入 / 买入日期一旦填了，区间收益和到期推算都要按它重算，所以这张卡片先拿到「今天」
     val today = java.time.LocalDate.now()
-    val value = e.valueCny(s)
+    val value = e.currentValueCny(s, today)
     // v3.5：填了存入日期就按「距到期剩余期限」滚每月新增；没填时这个值和 maturityCny(s) 一模一样
     val maturity = e.maturityCny(s, today)
     // 代码能不能认，直接决定「📈 走势」是真打开还是给一句中文提示
@@ -2211,7 +2213,7 @@ private fun EntryDialog(
                     Text(
                         if (matured) head + body +
                                 (if (d.monthlyAdd > 0) "（每月新增已随到期停投）" else "")
-                        else head + body + "（现在 ${wan(d.valueCny(settings))}" +
+                        else head + body + "（现在 ${wan(d.currentValueCny(settings, today))}" +
                                 (if (d.monthlyAdd > 0) "，含每月新增 ${amountNum(d.monthlyAdd)} × $periods 期" else "") + "）",
                         fontSize = 12.sp, lineHeight = 17.sp, color = c.positive, style = moneyStyle
                     )

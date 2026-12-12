@@ -312,11 +312,15 @@ class StartDateTest {
         val d = dep(start = "2026-06-01", years = 3.0, monthlyAdd = 1000.0, rate = 0.0, mode = InterestMode.NONE)
         // 不计息 + 每月新增：v3.4 按整段 36 个月算，v3.5 只按剩下的约 30.4 个月算
         assertEquals(100_000.0 + 1000.0 * 36, d.maturityCny(s), 0.5)
+        // v4.1：当前值已经补算到今天（2026-07-01 … 2026-11-01 共 5 期 = 105,000），
+        // 到期预估 = 当前值 + 剩余月份，不再从本金滚一遍
         val v35 = d.maturityCny(s, friday)
-        assertEquals("剩余期数 × 每月新增", 100_000.0 + 1000.0 * d.monthsToMaturity(friday), v35, 0.5)
+        assertEquals("当前值 + 剩余期数 × 每月新增",
+            105_000.0 + 1000.0 * d.monthsToMaturity(friday), v35, 0.5)
         assertTrue("不再把已经过掉的那几个月重复数一遍", v35 < d.maturityCny(s))
         val done = dep(start = "2020-01-01", years = 3.0, monthlyAdd = 1000.0, rate = 0.0, mode = InterestMode.NONE)
-        assertEquals("早到期了就不再往上加", 100_000.0, done.maturityCny(s, friday), 0.5)
+        // 2023-01-01 就到期了：36 期全部补上（100,000 + 36 × 1,000），到期之后一分不再变
+        assertEquals("到期后停止累加", 136_000.0, done.maturityCny(s, friday), 0.5)
         // 本金那一段与每月新增同一个时钟：只滚「今天 → 到期日」剩下的那截期限
         val p = dep(start = "2026-06-01", years = 3.0, rate = 3.0)
         assertEquals("还剩 924 天，折成约 2.53 年（不是整段 3 年）",
@@ -410,12 +414,12 @@ class StartDateTest {
         // 填了日期 → 总账确实换成了日期感知口径，会随参照日移动，且比 v3.4 口径低
         assertTrue(computePlan(d, monday).maturityTotal > computePlan(d, friday).maturityTotal)
         // 实测钉住（10 万不计息 + 每月 1,000、20 万单利 3% 于 2026-06-01 存 3 年 + 每月 1,000、
-        // 5 万单利 3% 于 2020-01-01 存 3 年已到期）：v3.4 一律从今天滚满整段 = 446,120.56 →
-        // v3.5 只滚剩余期限 = 432,676.73（−13,443.83，全部来自那两笔填了日期的）
+        // 5 万单利 3% 于 2020-01-01 存 3 年已到期）：v3.4 一律从今天滚满整段 = 446,120.56；
+        // v4.1 那笔填了日期的先把已过去的 5 期补进当前值（207,525），到期预估 = 当前值 + 剩余月份
         assertEquals(446_120.56, plain.maturityCny(s) + dated.maturityCny(s) + done.maturityCny(s), 0.5)
-        assertEquals(432_676.73, p.maturityTotal, 0.5)
-        assertEquals(246_676.73, dated.maturityCny(s, friday), 0.5)
-        assertEquals(432_884.05, computePlan(d, monday).maturityTotal, 0.5)
+        assertEquals(440_772.82, p.maturityTotal, 0.5)
+        assertEquals(254_772.82, dated.maturityCny(s, friday), 0.5)
+        assertEquals(440_982.61, computePlan(d, monday).maturityTotal, 0.5)
         assertTrue(dated.maturityCny(s, friday) < dated.maturityCny(s))
         assertTrue(p.maturityTotal < plain.maturityCny(s) + dated.maturityCny(s) + done.maturityCny(s))
     }

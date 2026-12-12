@@ -546,7 +546,7 @@ fun OverviewScreen(repo: Repo, onGoAssets: () -> Unit, onGoSettings: () -> Unit)
             icon = "🧩",
             action = { LinkText("管理 ›", onClick = onGoAssets) }
         ) {
-            val totals = remember(data) { categoryTotals(data) }
+            val totals = remember(data, today) { categoryTotals(data, today) }
             StackedBar(totals, height = 14.dp)
             Spacer(Modifier.height(10.dp))
             totals.forEach { (label, v) ->
@@ -584,7 +584,8 @@ private fun roundUp(v: Double, step: Double): Double = ceil(v / step) * step
 @Composable
 private fun StrategyCard(data: AppData, onGoAssets: () -> Unit) {
     val c = appColors
-    val st = remember(data) { lieFlatStrategy(data) }
+    val today = remember { java.time.LocalDate.now() }
+    val st = remember(data, today) { lieFlatStrategy(data, today) }
     val s = data.settings
 
     SectionCard(
