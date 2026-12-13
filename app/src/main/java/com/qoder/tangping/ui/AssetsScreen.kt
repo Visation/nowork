@@ -534,7 +534,9 @@ private fun EntryCard(
     var trendHint by remember(e.id, e.code, e.market) { mutableStateOf<String?>(null) }
     val mv = e.shares * e.pricePerShare
     val hasMarket = isStock && e.shares > 0 && e.pricePerShare > 0
-    val raw = if (hasMarket) mv else e.amount
+    // v4.1.4：外币辅行与主值同口径 —— 参与累加的条目显示累加后原币余额（含按日利息与已发生新增），
+    // 不再显示本金，避免「主值含息、辅行本金」两张皮
+    val raw = if (hasMarket) mv else if (e.accruesMonthly()) e.accruedValueRaw(today) else e.amount
     val sub = if (isStock)
         listOfNotNull(board?.label ?: e.market.label(), e.code.takeIf { it.isNotBlank() })
             .joinToString(" · ")
