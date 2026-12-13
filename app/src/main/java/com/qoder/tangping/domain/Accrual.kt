@@ -19,12 +19,15 @@ import kotlin.math.min
  * · 每期滚存按计息方式走，逐期计算、中间不舍入（舍入只落在 `ui/Format.kt`）。
  *
  * 全是纯函数：`today` 由调用方注入，这里不读系统时钟。
- * 参与累加的只有**非股票、且每月新增 > 0** 的条目（[accruesMonthly]），
- * 其余条目（含全部股票）一个数字都不变 —— 旧数据、旧测试因此不受影响。
+ * 参与累加的是**非股票、且（每月新增 > 0 或 有年利率且非不计息）** 的条目（[accruesMonthly]，v4.1.3 扩展），
+ * 其余条目（含全部股票）一个数字都不变。单利按日计提、复利有新增按月滚存、不计息只加新增。
  */
 
-/** 这笔条目参不参与按月累加：股票维持「股数 × 现价」，每月新增 ≤ 0 的没有可累加的钱 */
-fun AssetEntry.accruesMonthly(): Boolean = !gainsByMarketValue() && monthlyAdd > 0.0
+/** 这笔条目参不参与自动累加：股票维持「股数 × 现价」；
+ *  v4.1.3 起「有年利率且非不计息」的条目即使没有每月新增也参与（银行储蓄按日计提利息），
+ *  其余（股票 / 无新增且无利息）一个数字都不变。 */
+fun AssetEntry.accruesMonthly(): Boolean =
+    !gainsByMarketValue() && (monthlyAdd > 0.0 || (annualRate > 0.0 && interestMode != InterestMode.NONE))
 
 /**
  * 累加日锚点：填了存入日就用存入日（锚在「几号」上），否则用创建时间（锚在「1 号」上）。
@@ -63,31 +66,40 @@ fun AssetEntry.accrualPeriods(today: LocalDate): Int {
 /**
  * 截至 [today] 累加后的余额（**原币**，未折人民币）。
  *
- * 记 `P0 = amount`（初始本金）、`A = monthlyAdd`、`r = 年利率 ÷ 100 ÷ 12`、`n = accrualPeriods(today)`：
- * · 复利：`V_n = V_{n-1} × (1 + r) + A`，`V_0 = P0`；
- * · 单利：计息基数 `B_n = P0 + n × A`（**不含累计利息**，利息不滚进下期基数），每期利息 `B_{k-1} × r`；
- * · 不计息或年利率 0：只加每月新增，`P0 + n × A`。
- *
- * 0 期时直接返回本金本身（不做任何运算），所以没参与累加的旧数据与 v4.0 逐位相同。
+ * v4.1.3 起单利 + 年利率 > 0 按**日**计提（与 [interestGrowth] 同一口径 rd = r/365）：
+ * 利息 = r/365 × (本金×已过天数 + Σ 每月新增×该笔新增已过天数)，基数不含累计利息；
+ * 每月新增仍按累加日加入。复利有每月新增的保持按月滚存（需求 #1 口径）；
+ * 复利无每月新增的按日口径 (1+r)^(天数/365)；不计息 / 年利率 0 只加每月新增。
+ * 天数自锚点日（存入日或创建时间）起算，到期日封顶；没有锚点仍不猜日期（返回本金）。
  */
 fun AssetEntry.accruedValueRaw(today: LocalDate): Double {
-    val n = accrualPeriods(today)
-    if (n <= 0) return amount
-    val r = annualRate / 100.0 / 12.0
+    if (!accruesMonthly()) return amount
+    val anchor = accrualAnchor()?.first ?: return amount
+    val due = maturityDate()
+    val end = if (due != null && due.isBefore(today)) due else today
+    val days = java.time.temporal.ChronoUnit.DAYS.between(anchor, end).toInt()
+    if (days <= 0) return amount
+    val n = accrualPeriods(end)
+    val r = annualRate / 100.0
     return when {
         interestMode == InterestMode.NONE || r <= 0.0 -> amount + n * monthlyAdd
-        interestMode == InterestMode.COMPOUND -> {
+        interestMode == InterestMode.COMPOUND && monthlyAdd > 0.0 -> {
+            val rm = r / 12.0
             var v = amount
-            repeat(n) { v = v * (1.0 + r) + monthlyAdd }
+            repeat(n) { v = v * (1.0 + rm) + monthlyAdd }
             v
         }
+        interestMode == InterestMode.COMPOUND -> amount * Math.pow(1.0 + r, days / 365.0)
         else -> {
-            var base = amount
-            var interest = 0.0
-            repeat(n) {
-                interest += base * r
-                base += monthlyAdd
+            // 单利按日：每笔新增自其累加日起计提
+            var addDays = 0L
+            for (k in 1..n) {
+                val d = accrualDateAt(k) ?: break
+                // 累加日当天计入：该笔新增自累加日（含）起计息
+                addDays += (days - java.time.temporal.ChronoUnit.DAYS.between(anchor, d).toInt() + 1).coerceAtLeast(0)
             }
+            val base = amount + n * monthlyAdd
+            val interest = r / 365.0 * (amount * days + monthlyAdd * addDays)
             base + interest
         }
     }

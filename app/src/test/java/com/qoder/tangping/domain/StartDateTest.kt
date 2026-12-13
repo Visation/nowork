@@ -329,16 +329,18 @@ class StartDateTest {
         assertEquals("还剩 924 天，折成约 2.53 年（不是整段 3 年）",
             (924.0 / 30.4375) / 12.0, p.yearsToMaturity(friday), 1e-9)
         assertTrue(p.yearsToMaturity(friday) in 2.5..2.6)
-        assertEquals(100_000.0 * (1 + 0.03 * p.yearsToMaturity(friday)), p.maturityCny(s, friday), 0.001)
-        assertTrue("填了存入日就不再从今天硬画满 3 年", p.maturityCny(s, friday) < p.maturityCny(s))
+        // v4.1.3 单利按日：已过 172 天 + 剩余 924 天 = 1096 天（ACT/365）
+        assertEquals(100_000.0 * (1 + 0.03 * 1096 / 365), p.maturityCny(s, friday), 1e-6)
+        assertTrue("填了存入日按实际天数计息（1096 > 3×365）", p.maturityCny(s, friday) > 109_000.0)
         assertEquals("没填存入日 → 本金仍按整段 years，与 v3.4 逐分相同",
             100_000.0 * (1 + 0.03 * 3), dep(years = 3.0, rate = 3.0).maturityCny(s, friday), 0.5)
-        assertEquals("到期日当天之后 → 本息就是当前这笔钱，不再往上画饼",
-            100_000.0, dep(start = "2020-01-01", years = 3.0, rate = 3.0).maturityCny(s, friday), 0.5)
+        assertEquals("到期日当天之后 → 本息就是当前这笔钱（含到期前按日利息），不再往上画饼",
+            100_000.0 * (1 + 0.03 * 1096 / 365), dep(start = "2020-01-01", years = 3.0, rate = 3.0).maturityCny(s, friday), 1e-6)
         // 外币折算不受影响（同一个汇率，只是期限变短）
         val us = dep(start = "2026-06-01", years = 3.0, rate = 4.0, currency = Currency.USD)
-        assertEquals(700_000.0 * (1 + 0.04 * us.yearsToMaturity(friday)), us.maturityCny(s, friday), 0.001)
-        assertTrue(us.maturityCny(s, friday) < us.maturityCny(s))
+        // v4.1.3 按日：1096 天（ACT/365），汇率口径不变
+        assertEquals(700_000.0 * (1 + 0.04 * 1096 / 365), us.maturityCny(s, friday), 0.001)
+        assertTrue(us.maturityCny(s, friday) > 784_000.0)
     }
 
     // ===== 6. 自存入以来已计提 =====
@@ -407,23 +409,25 @@ class StartDateTest {
             plain.maturityCny(s, friday) + dated.maturityCny(s, friday) + done.maturityCny(s, friday),
             p.maturityTotal, 1e-6)
         assertEquals("没填日期的那笔：新旧重载逐分相同", plain.maturityCny(s), plain.maturityCny(s, friday), 0.0)
-        assertEquals("已到期那笔在总账里回落成当前值",
-            done.valueCny(s), done.maturityCny(s, friday), 0.0)
+        assertEquals("已到期那笔在总账里回落成当前值（v4.1.3 含到期前按日利息）",
+            done.currentValueCny(s, friday), done.maturityCny(s, friday), 0.0)
         // 全是旧数据 → 总账与参照日无关，签名默认值也给出同一个数
         assertEquals(computePlan(data(plain), monday).maturityTotal,
             computePlan(data(plain), friday).maturityTotal, 0.0)
         assertEquals("签名默认值取的就是今天，旧数据那条不受影响",
             computePlan(data(plain)).maturityTotal, computePlan(data(plain), friday).maturityTotal, 0.0)
         // 填了日期 → 总账确实换成了日期感知口径，会随参照日移动，且比 v3.4 口径低
-        assertTrue(computePlan(d, monday).maturityTotal > computePlan(d, friday).maturityTotal)
+        // v4.1.3：单利预览只取决于存入→到期总天数，换参照日不再移动
+        assertEquals(computePlan(d, monday).maturityTotal, computePlan(d, friday).maturityTotal, 0.01)
         // 实测钉住（10 万不计息 + 每月 1,000、20 万单利 3% 于 2026-06-01 存 3 年 + 每月 1,000、
         // 5 万单利 3% 于 2020-01-01 存 3 年已到期）：v3.4 一律从今天滚满整段 = 446,120.56；
         // v4.1.1 填了日期的那笔先把已过去的 5 期补进当前值（207,525），预览再按单利同链
         // 继续滚剩余月份（基数不含累计利息），不再用「本金按年单利」的混合式
         assertEquals(446_120.56, plain.maturityCny(s) + dated.maturityCny(s) + done.maturityCny(s), 0.5)
-        assertEquals(440_554.41, p.maturityTotal, 0.5)
-        assertEquals(254_554.41, dated.maturityCny(s, friday), 0.5)
-        assertEquals(440_763.01, computePlan(d, monday).maturityTotal, 0.5)
+        // v4.1.3 单利按日：总天数 = 存入→到期实际天数（1096），与参照日无关
+        assertEquals(446_099.29, p.maturityTotal, 0.5)
+        assertEquals(255_595.18, dated.maturityCny(s, friday), 0.5)
+        assertEquals(446_099.29, computePlan(d, monday).maturityTotal, 0.5)
         assertTrue(dated.maturityCny(s, friday) < dated.maturityCny(s))
         assertTrue(p.maturityTotal < plain.maturityCny(s) + dated.maturityCny(s) + done.maturityCny(s))
     }

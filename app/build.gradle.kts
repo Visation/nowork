@@ -22,8 +22,8 @@ android {
         applicationId = "com.qoder.tangping"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "4.1.2"
+        versionCode = 36
+        versionName = "4.1.3"
     }
 
     signingConfigs {

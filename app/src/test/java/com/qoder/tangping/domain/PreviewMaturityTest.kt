@@ -70,8 +70,37 @@ class PreviewMaturityTest {
     fun simplePreviewKeepsInterestOffTheCompoundingBase() {
         val e = entry(rate = 3.65, mode = InterestMode.SIMPLE)
         val today = LocalDate.of(2026, 11, 1)
-        val expected = rollSimple(100_000.0, 3.65, 1_000.0, 35)
-        assertEquals("单利预览 = 基数加新增 + 逐月计提利息（不滚入）", expected, e.maturityCny(s, today), 1e-6)
+        // 独立逐日递推：利息 = 当日基数×r/365，基数只加累加日新增、不滚利息
+        val rd = 3.65 / 100.0 / 365.0
+        val anchor = LocalDate.of(2025, 3, 2)
+        val due = e.maturityDate()!!
+        val adds = mutableSetOf<LocalDate>()
+        var k = 1
+        while (true) {
+            val d = e.accrualDateAt(k) ?: break
+            if (d.isAfter(due)) break
+            adds.add(d); k++
+        }
+        var b = 100_000.0
+        var i = 0.0
+        var d = anchor.plusDays(1)
+        while (!d.isAfter(due)) {
+            if (d in adds) b += 1_000.0
+            i += b * rd
+            d = d.plusDays(1)
+        }
+        assertEquals("单利预览 = 逐日递推到到期（基数不滚利息）", b + i, e.maturityCny(s, today), 1e-6)
+    }
+
+    @Test
+    fun compoundWithoutAddsUsesTheDailyEffectiveConvention() {
+        val e = entry(rate = 3.65, mode = InterestMode.COMPOUND, add = 0.0)
+        val today = LocalDate.of(2026, 11, 1)
+        val days = java.time.temporal.ChronoUnit.DAYS.between(LocalDate.of(2025, 3, 2), today).toInt()
+        val cur = 100_000.0 * Math.pow(1.0365, days / 365.0)
+        assertEquals("无新增复利按日口径 (1+r)^(天数/365)", cur, e.accruedValueRaw(today), 1e-6)
+        val left = java.time.temporal.ChronoUnit.DAYS.between(today, e.maturityDate()!!).toInt()
+        assertEquals(cur * Math.pow(1.0365, left / 365.0), e.maturityCny(s, today), 1e-6)
     }
 
     @Test

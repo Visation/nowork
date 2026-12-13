@@ -443,10 +443,11 @@ fun AssetEntry.yearsToMaturity(today: LocalDate): Double = monthsToMaturity(toda
  *
  * v4.1 起参与按月累加的条目（[accruesMonthly]）从**当前值**继续滚，不再从本金重滚整段：
  * 当前值里已经含了历史累加的每月新增与利息，再从本金滚一遍就把同一笔钱数了两遍。
- * v4.1.1 起预览与按月滚存模型（需求 §4.2）**同一条链**：复利 = 当前值按月复利滚剩余月数
- * + 每月新增按月复利滚入（增长年金闭式）；单利 = 不含累计利息的基数继续加新增、
- * 利息按基数逐月计提不滚入；不计息 / 年利率 0 = 当前值 + 剩余月份 × 每月新增。
- * 没参与累加的条目（股票、没填每月新增）一个数字都不变，仍走下面这段 v3.5 原式。
+ * v4.1.1 起预览与滚存模型**同一条链**；v4.1.3 起单利按日计提（r/365，与 [interestGrowth] 同口径）：
+ * 预览 = 当前基数继续加未来累加日新增 + 已计提利息 + 未来按日利息（本金与每笔新增各自计天）；
+ * 复利有每月新增的按月滚存闭式（需求 #1 口径），复利无每月新增的按 (1+r)^(剩余天数/365) 续滚；
+ * 不计息 / 年利率 0 = 当前值 + 剩余月份 × 每月新增。
+ * 没参与累加的条目（股票、无新增且无利息）一个数字都不变，仍走下面这段 v3.5 原式。
  */
 fun AssetEntry.maturityCny(s: Settings, today: LocalDate): Double {
     if (!accruesMonthly()) return maturityCnyV35(s, today)
@@ -455,21 +456,37 @@ fun AssetEntry.maturityCny(s: Settings, today: LocalDate): Double {
     val r = annualRate / 100.0
     val rm = if (interestMode == InterestMode.NONE) 0.0 else r / 12.0
     val a = monthlyAdd
+    val due = maturityDate()
+    val leftDays = if (due != null) (daysToMaturity(today) ?: 0L).coerceAtLeast(0L).toInt()
+    else (years * 365.0).toInt()
     val raw = when {
         months <= 0.0 -> base
-        interestMode == InterestMode.COMPOUND && rm > 0.0 -> {
+        interestMode == InterestMode.COMPOUND && rm > 0.0 && a > 0.0 -> {
             // V_k = V_{k-1}×(1+rm) + A 的闭式：当前值滚剩余月数 + 每月新增年金
             val g = (1.0 + rm).pow(months)
-            base * g + if (a > 0.0) a * (g - 1.0) / rm else 0.0
+            base * g + a * (g - 1.0) / rm
         }
+        interestMode == InterestMode.COMPOUND && rm > 0.0 ->
+            base * (1.0 + r).pow(leftDays / 365.0)
         interestMode == InterestMode.SIMPLE && rm > 0.0 -> {
-            // 单利：计息基数不含累计利息。今天的基数 B0 = 本金 + 已累加期数×A，
-            // 已计提利息 = 当前值 - B0；未来每月利息 = 当月基数×rm，基数只加 A 不滚利息。
-            val n = accrualPeriods(today).toDouble()
+            // 单利按日：基数不含累计利息；未来新增自其累加日起计天
+            val n = accrualPeriods(today)
             val b0 = amount + n * a
             val i0 = base - b0
-            val bEnd = b0 + months * a
-            val iFuture = rm * (months * b0 + a * months * (months - 1.0) / 2.0)
+            val horizon = today.plusDays(leftDays.toLong())
+            var k = n + 1
+            var cnt = 0
+            var addDays = 0L
+            while (true) {
+                val d = accrualDateAt(k) ?: break
+                if (d.isAfter(horizon)) break
+                if (due != null && d.isAfter(due)) break
+                cnt++
+                addDays += leftDays - java.time.temporal.ChronoUnit.DAYS.between(today, d).toInt() + 1
+                k++
+            }
+            val bEnd = b0 + cnt * a
+            val iFuture = r / 365.0 * (b0 * leftDays + a * addDays)
             bEnd + i0 + iFuture
         }
         else -> base + a * months

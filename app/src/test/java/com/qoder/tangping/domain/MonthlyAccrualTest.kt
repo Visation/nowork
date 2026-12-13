@@ -114,14 +114,20 @@ class MonthlyAccrualTest {
     @Test
     fun simpleInterestBaseNeverIncludesAccruedInterest() {
         val e = dep(amount = 10_000.0, rate = 3.65, mode = InterestMode.SIMPLE, start = "2026-01-01")
-        val r = 3.65 / 100.0 / 12.0
-        var base = 10_000.0
-        var interest = 0.0
+        // v4.1.3：单利按日计提（r/365），每笔新增自其累加日起计天；基数不含累计利息
+        val anchor = LocalDate.of(2026, 1, 1)
+        val rd = 3.65 / 100.0 / 365.0
         for (n in 1..12) {
-            interest += base * r
-            base += 1_000.0
-            assertEquals("第 $n 期：基数 + 累计利息", base + interest,
-                e.accruedValueRaw(LocalDate.of(2026, 1, 1).plusMonths(n.toLong())), 1e-9)
+            val today = anchor.plusMonths(n.toLong())
+            val days = java.time.temporal.ChronoUnit.DAYS.between(anchor, today).toInt()
+            var addDays = 0L
+            for (k in 1..n) {
+                addDays += days - java.time.temporal.ChronoUnit.DAYS.between(anchor, e.accrualDateAt(k)!!).toInt() + 1
+            }
+            val base = 10_000.0 + n * 1_000.0
+            val interest = rd * (10_000.0 * days + 1_000.0 * addDays)
+            assertEquals("第 $n 期：基数 + 按日累计利息", base + interest,
+                e.accruedValueRaw(today), 1e-9)
         }
         // 利息要是滚进了基数，就该长成复利那个数
         val compound = dep(amount = 10_000.0, rate = 3.65, mode = InterestMode.COMPOUND, start = "2026-01-01")

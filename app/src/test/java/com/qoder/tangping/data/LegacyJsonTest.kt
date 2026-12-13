@@ -401,18 +401,21 @@ class LegacyJsonTest {
      */
     @Test
     @Suppress("ktlint:standard:function-naming", "FunctionNaming")
-    fun `v3 5_startDate_only_moves_the_accrual_not_the_balance`() {
+    fun `v4 1 3_startDate_starts_daily_interest_and_moves_the_balance`() {
         val old = Store.decode(v1Json)!!
         val dated = old.copy(entries = old.entries.map {
             if (it.id == "e1") it.copy(startDate = "2026-11-10") else it
         })
-        val a = computePlan(old)
-        val b = computePlan(dated)
-        assertEquals("总资产不看存入日期", a.totalNow, b.totalNow, 0.0)
-        assertEquals("推荐岁数不看存入日期", a.recommendedAge, b.recommendedAge)
-        assertEquals("达标时间不看存入日期", a.monthsToTarget, b.monthsToTarget)
+        val a = computePlan(old, legacyToday)
+        val b = computePlan(dated, legacyToday)
+        // v4.1.3：存入日决定按日计息起点 → 总资产随存入日变化（11-10 → 11-20 共 10 天）
+        assertEquals("总资产 = 原本金口径 + 存入日起按日利息",
+            a.totalNow + 1_000_000.0 * 0.026 / 365 * 10, b.totalNow, 0.01)
+        assertTrue("钱多了推荐岁数不晚于原来", (b.recommendedAge ?: Int.MAX_VALUE) <= (a.recommendedAge ?: Int.MAX_VALUE))
+        assertTrue("钱多了达标时间不晚于原来", (b.monthsToTarget ?: Int.MAX_VALUE) <= (a.monthsToTarget ?: Int.MAX_VALUE))
         assertEquals(a.extraExpense, b.extraExpense, 0.0)
-        assertEquals(a.accumulation.map { it.value }, b.accumulation.map { it.value })
+        assertTrue("积累曲线逐点不低于原来",
+            a.accumulation.zip(b.accumulation).all { (x, y) -> y.value >= x.value - 1e-9 })
 
         // 招行定期：100 万 × 2.6% ÷ 365 = 71.23 元/天
         val e1 = old.entries.first { it.id == "e1" }
@@ -486,8 +489,9 @@ class LegacyJsonTest {
         assertEquals("首页总账就是各笔卡片数字之和（同一个 today，容差 1e-6）",
             sum, computePlan(dated, legacyToday).maturityTotal, 1e-6)
         val e1 = dated.entries.first { it.id == "e1" }
-        assertTrue("填了存入日期只会把这笔的到期预估压下来，不会虚高（${e1.maturityCny(dated.settings)} → ${e1.maturityCny(dated.settings, legacyToday)}）",
-            e1.maturityCny(dated.settings, legacyToday) <= e1.maturityCny(dated.settings))
+        // v4.1.3：单利按 ACT/365，存入→到期实际 1096 天（比 3×365 多 1 天），预览按实际天数
+        assertEquals(1_000_000.0 * (1 + 0.026 * 1096 / 365),
+            e1.maturityCny(dated.settings, legacyToday), 0.01)
         assertTrue("没填日期的那几笔贡献不变",
             dated.entries.filter { it.id != "e1" }.sumOf { it.maturityCny(dated.settings, legacyToday) } ==
                 old.entries.filter { it.id != "e1" }.sumOf { it.maturityCny(old.settings) })
