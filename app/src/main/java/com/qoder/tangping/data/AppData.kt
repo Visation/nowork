@@ -65,6 +65,29 @@ enum class FlowCycle {
 @Serializable
 data class Child(val id: String = newId(), val name: String, val age: Int)
 
+/**
+ * 一笔加仓（v4.2）。理财 / 储蓄记「金额 + 起息日」，股票记「股数 + 购入价 + 买入日」。
+ *
+ * 加仓时这笔钱已经并进 [AssetEntry.amount]（股票还并进 [AssetEntry.shares]），
+ * 这里留的是**分段计息的凭据**：每笔加仓从自己的 [date] 起计息 / 计收益，
+ * 绝不把后存入的钱按最初本金的存入日倒算收益。原始本金 = amount − Σ 加仓金额，
+ * 仍按条目自己的 startDate / createdAt 起算。
+ *
+ * 旧版本 JSON 没有 `lots` 这个键，读进来就是空表，一个数字都不会变（LegacyJsonTest 锁住）。
+ */
+@Serializable
+data class AssetLot(
+    val id: String = newId(),
+    /** 起息 / 买入日期（`yyyy-MM-dd`）。加仓弹窗里必填，且不晚于当天 */
+    val date: String,
+    /** 这笔加仓的金额（原币）。股票 = 股数 × 购入价 */
+    val amount: Double,
+    /** 股票加仓的股数；理财 / 储蓄为 0 */
+    val shares: Double = 0.0,
+    /** 股票加仓的每股购入价；理财 / 储蓄为 0 */
+    val price: Double = 0.0
+)
+
 @Serializable
 data class Category(
     val id: String,
@@ -108,7 +131,7 @@ data class AssetEntry(
     val name: String,
     val bankName: String = "",
     val currency: Currency = Currency.CNY,
-    /** 本金 / 持仓成本，币种见 currency */
+    /** 本金 / 持仓成本（v4.2 起含历次加仓的合计），币种见 currency；每笔加仓的起息日见 [lots] */
     val amount: Double = 0.0,
     /** 年利率 / 预期年化收益，百分数 */
     val annualRate: Double = 0.0,
@@ -158,7 +181,13 @@ data class AssetEntry(
      * 其他类目（银行储蓄、养老金…）一律是 NEW_MONEY，不参与扣款。
      */
     val fundSource: FundSource = FundSource.NEW_MONEY,
-    val note: String = ""
+    val note: String = "",
+    /**
+     * 加仓记录（v4.2）。空表 = 从没加过仓，所有口径与 v4.1.4 逐位相同。
+     * 加仓的金额 / 股数**已经并进** [amount] / [shares]，这里只记每笔的起息日与单价，
+     * 供分段计息（[com.qoder.tangping.domain.accruedValueRaw]）与分段收益使用。
+     */
+    val lots: List<AssetLot> = emptyList()
 )
 
 @Serializable

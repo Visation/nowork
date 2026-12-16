@@ -52,6 +52,8 @@ fun AssetsScreen(repo: Repo) {
     var categoryDraft by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<AssetEntry?>(null) }
     var liquidating by remember { mutableStateOf<AssetEntry?>(null) }
+    // 加仓弹窗（v4.2）：非空 = 正在给这笔持仓加仓
+    var toppingUp by remember { mutableStateOf<AssetEntry?>(null) }
     var deletingCat by remember { mutableStateOf<Category?>(null) }
     // 走势页（v3.1）：非空 = 正在看这笔持仓的股价走势
     var trendFor by remember { mutableStateOf<AssetEntry?>(null) }
@@ -197,6 +199,7 @@ fun AssetsScreen(repo: Repo) {
                     onEdit = { editing = e; showDialog = true },
                     onDelete = { deleting = e },
                     onLiquidate = { liquidating = e; actionMsg = null },
+                    onTopUp = { toppingUp = e; actionMsg = null },
                     onTrend = { trendFor = e }
                 )
             }
@@ -259,6 +262,19 @@ fun AssetsScreen(repo: Repo) {
                     "已清仓「${e.name}」，${at}${wan(got)} 已转入「$CASH_ACCOUNT_NAME」（0 利息）。"
                 } else "清仓没成功：先补全股数和成交价。"
                 liquidating = null
+            }
+        )
+    }
+
+    toppingUp?.let { e ->
+        TopUpDialog(
+            repo = repo,
+            e = e,
+            data = data,
+            onDismiss = { toppingUp = null },
+            onDone = { msg ->
+                actionMsg = msg
+                toppingUp = null
             }
         )
     }
@@ -332,12 +348,13 @@ fun AssetsScreen(repo: Repo) {
 }
 
 /**
- * 清仓确认弹窗（v3.4）。
+ * 清仓确认弹窗（v3.4，v4.2 理财按当前本息赎回）。
  *
  * 股票这一档「清仓单价」可以改：默认按快照现价预填（和 v3.3 及以前完全一致），
  * 但快照常常不是真正成交价 —— 盘中在动、非交易时段拿回来的是昨收、港美股还隔着时区。
  * 回款、盈亏、偏离提示全部跟着用户填的那个价实时重算；价非法就拦住，绝不退回按买入成本清仓。
- * 支付宝理财是按本金赎回的，没有「每股」这个概念，所以不给它编一个单价输入。
+ * 理财 / 储蓄没有「每股」这个概念，不给它编单价输入；v4.2 起按**当前本金 + 已计提收益**全额赎回，
+ * 与卡片主值同一条累加链，利息不再凭空消失。
  */
 @Composable
 private fun LiquidateDialog(
@@ -350,6 +367,7 @@ private fun LiquidateDialog(
 ) {
     val c = appColors
     val s = data.settings
+    val today = remember { java.time.LocalDate.now() }
     val isStock = e.hasCustomLiquidationPrice()
     val tag = e.currency.tag()
     // 现价要跟行情卡一个写法，所以单价走 G 档；代码认不出来时按市场兜底位数
@@ -363,11 +381,12 @@ private fun LiquidateDialog(
     val ref = e.pricePerShare.takeIf { it > 0.0 && it.isFinite() }
     val devPct = liquidationDeviationPct(price, ref)
     val devWarn = liquidationDeviationWarn(price, ref)
-    val proceeds = e.liquidationCnyAt(price, s)
-    val proceedsOwn = if (isStock && price != null) e.shares * price else e.amount
+    val proceeds = e.liquidationCnyAt(price, s, today)
+    val proceedsOwn = if (isStock && price != null) e.shares * price
+    else if (e.accruesMonthly()) e.accruedValueRaw(today) else e.amount
     val cost = e.costCny(s)
-    val pnl = e.liquidationPnlCnyAt(price, s)
-    val pnlPct = e.liquidationPnlPctAt(price, s)
+    val pnl = e.liquidationPnlCnyAt(price, s, today)
+    val pnlPct = e.liquidationPnlPctAt(price, s, today)
     val balance = data.cashBalanceCny(s)
     val reason = when {
         isStock -> input?.reason
@@ -376,7 +395,10 @@ private fun LiquidateDialog(
     }
     val canGo = reason == null && proceeds > 0.0
     val head = when {
-        !isStock -> "按本金全部赎回。"
+        !isStock ->
+            if (e.annualRate > 0.0 && e.interestMode != InterestMode.NONE)
+                "按当前本息全部赎回（本金 + 已计提收益，与卡片上的金额同口径）。"
+            else "按当前余额全部赎回（与卡片上的金额同口径）。"
         e.shares <= 0.0 -> "这笔股票还没填股数，算不出能卖多少股 —— 补上股数再清仓。"
         ref != null ->
             "把 ${sharesText(e.shares)} 股全部卖出，成交价自己填（$tag / 股）。" +
@@ -427,8 +449,15 @@ private fun LiquidateDialog(
                 if (isStock && price != null) {
                     KeyRow("股数 × 单价", "${amountNum(proceedsOwn)} $tag")
                 }
+                if (!isStock) {
+                    if (e.currency != Currency.CNY) {
+                        KeyRow("本金（原币，含历次加仓）", "${amountNum(e.amount)} $tag")
+                    }
+                    val interest = proceeds - cost
+                    if (interest > 0.0) KeyRow("已计提收益", "+${wan(interest)}", color = c.positive)
+                }
                 KeyRow("清仓拿回（折人民币）", if (proceeds > 0.0) wan(proceeds) else "—", bold = true)
-                KeyRow("买入成本", wan(cost))
+                KeyRow(if (isStock) "买入成本" else "本金（折人民币）", wan(cost))
                 KeyRow(
                     "这笔已实现盈亏",
                     if (proceeds > 0.0)
@@ -457,10 +486,185 @@ private fun LiquidateDialog(
             TextButton(
                 enabled = canGo,
                 onClick = {
-                    val liq = repo.liquidateEntryAt(e.id, price, s)
+                    val liq = repo.liquidateEntryAt(e.id, price, s, today)
                     onDone(price?.let { numText(it) }, liq?.proceedsCny)
                 }
             ) { Text("确认清仓", fontWeight = FontWeight.Bold) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+/**
+ * 加仓弹窗（v4.2）。
+ *
+ * 理财 / 储蓄填「金额 + 起息时间」，股票填「股数 + 每股购入价 + 买入日期」。
+ * 这笔钱并进总本金 / 总股数的同时留一条 [AssetLot] 凭据：之后每笔加仓从**自己的起息日**起计息 / 计收益，
+ * 复利在加仓时点把「本金 + 过往收益」一起滚成新基数（10010 + 10000 = 20010 再复利），
+ * 绝不把后存入的钱按最初本金的存入日倒算。资金来源与新增买入同口径：选活期就扣活期，不够付拦住。
+ */
+@Composable
+private fun TopUpDialog(
+    repo: Repo,
+    e: AssetEntry,
+    data: AppData,
+    onDismiss: () -> Unit,
+    onDone: (String) -> Unit
+) {
+    val c = appColors
+    val s = data.settings
+    val today = remember { java.time.LocalDate.now() }
+    // 用库里最新的那条（弹窗开着时现价可能刚刷过）
+    val live = data.entries.firstOrNull { it.id == e.id } ?: e
+    val isStock = live.gainsByMarketValue()
+    val tag = live.currency.tag()
+    val board = parseTicker(live.code, live.market)?.board
+    var addAmount by remember(e.id) { mutableStateOf(0.0) }
+    var addShares by remember(e.id) { mutableStateOf(0.0) }
+    var addPrice by remember(e.id) {
+        mutableStateOf(if (live.pricePerShare > 0.0 && live.pricePerShare.isFinite()) live.pricePerShare else 0.0)
+    }
+    var dateText by remember(e.id) { mutableStateOf(today.toString()) }
+    var source by remember(e.id) { mutableStateOf(FundSource.NEW_MONEY) }
+
+    val lotAmount = if (isStock) addShares * addPrice else addAmount
+    val problem = live.topUpProblem(addAmount, addShares, addPrice, dateText, today)
+    val costCny = lotAmount * fxOf(live.currency, s)
+    val shortfall = if (source == FundSource.CASH) costCny - data.cashBalanceCny(s) else 0.0
+    val canGo = problem == null && shortfall <= 0.0 && lotAmount > 0.0 && lotAmount.isFinite()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("加仓「${live.name}」") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                if (isStock) {
+                    Text(
+                        "填这次实际买入的股数和每股成交价。新买的股份从买入日起算收益，" +
+                                "每股成本按买入金额加权摊薄，不影响原来那笔的买入记录。",
+                        fontSize = 12.sp, lineHeight = 17.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        NumField(addShares, { addShares = it }, "加仓股数", modifier = Modifier.weight(1f))
+                        NumField(addPrice, { addPrice = it }, "每股购入价", tag, modifier = Modifier.weight(1f))
+                    }
+                    if (live.pricePerShare > 0.0 && live.pricePerShare.isFinite() && addPrice != live.pricePerShare) {
+                        LinkText(
+                            "按现价 ${tag}${unitPriceText(live.pricePerShare, board, live.market)} 填",
+                            onClick = { addPrice = live.pricePerShare }
+                        )
+                    }
+                } else {
+                    Text(
+                        "填这次实际存入的金额和起息时间。这笔钱从起息日起单独计息，" +
+                                "原来那笔的本金和过往收益不受影响。",
+                        fontSize = 12.sp, lineHeight = 17.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    NumField(addAmount, { addAmount = it }, "加仓金额", tag)
+                }
+                Spacer(Modifier.height(8.dp))
+                TextFieldRow(
+                    dateText, { dateText = it },
+                    if (isStock) "买入日期（如 2026-12-16，写 2026/12/16 也认）"
+                    else "起息时间（如 2026-12-16，写 2026/12/16 也认）",
+                    supporting = "可以补录过去的买入 / 存入，但不能晚于今天"
+                )
+                Row(Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState())) {
+                    Chip("今天", dateText == today.toString()) { dateText = today.toString() }
+                    Chip("昨天", dateText == today.minusDays(1).toString()) {
+                        dateText = today.minusDays(1).toString()
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("这笔钱从哪里来", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState())) {
+                    FundSource.values().forEach { f ->
+                        Chip(f.label(), source == f) { source = f }
+                    }
+                }
+                Text(source.hint(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (source == FundSource.CASH) {
+                    Text(
+                        "活期可用 ${wan(data.cashBalanceCny(s))}（折人民币）· 这笔要花 ${wan(costCny)}" +
+                                (if (shortfall > 0.0) "，还差 ${wan(shortfall)}，先把钱记进活期或换个来源"
+                                else "，加仓后活期还剩 ${wan(data.cashBalanceCny(s) - costCny)}"),
+                        fontSize = 11.sp, style = moneyStyle,
+                        color = if (shortfall > 0.0) MaterialTheme.colorScheme.error else c.positive
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                if (isStock) {
+                    if (addShares > 0.0 && addPrice > 0.0) {
+                        val totalShares = live.shares + addShares
+                        val totalCost = live.amount + lotAmount
+                        KeyRow("加仓后总股数", "${sharesText(totalShares)} 股")
+                        KeyRow("加仓后总成本", wan(totalCost * fxOf(live.currency, s)))
+                        KeyRow(
+                            "摊薄后每股成本",
+                            "${unitPriceText(totalCost / totalShares, board, live.market)} $tag"
+                        )
+                        if (live.pricePerShare > 0.0) {
+                            KeyRow("按现价的市值", wan(totalShares * live.pricePerShare * fxOf(live.currency, s)))
+                        }
+                    }
+                } else {
+                    val nowLabel = if (live.annualRate > 0.0 && live.interestMode != InterestMode.NONE)
+                        "当前本息（折人民币）" else "当前余额（折人民币）"
+                    KeyRow(nowLabel, wan(live.currentValueCny(s, today)), bold = true)
+                    if (lotAmount > 0.0) {
+                        KeyRow("加仓后总本金", wan((live.amount + lotAmount) * fxOf(live.currency, s)))
+                    }
+                    Text(
+                        when (live.interestMode) {
+                            InterestMode.COMPOUND ->
+                                "复利：加仓时点的「本金 + 过往收益」一起作为新基数继续滚利；" +
+                                        "这笔加仓从起息日起算，不倒算到最初存入日。"
+                            InterestMode.SIMPLE ->
+                                "单利：这笔加仓从起息日起按自己的持有天数计提，利息不滚入本金；" +
+                                        "原来那笔照旧按自己的存入日计息。"
+                            else -> "不计息：这笔加仓只加进总本金，不长利息。"
+                        },
+                        fontSize = 11.sp, lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                problem?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "加仓会并进这条记录的总本金 / 总股数，并留一笔加仓凭据（进「编辑」可查看或撤销）。",
+                    fontSize = 11.sp, lineHeight = 16.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = canGo,
+                onClick = {
+                    val d = parseStartDate(dateText) ?: return@TextButton
+                    val lot = AssetLot(
+                        date = d.toString(),
+                        amount = lotAmount,
+                        shares = if (isStock) addShares else 0.0,
+                        price = if (isStock) addPrice else 0.0
+                    )
+                    val res = repo.topUpEntry(live.id, lot, source, s)
+                    onDone(
+                        if (res != null) {
+                            val what = if (isStock) "${sharesText(addShares)} 股 × ${numText(addPrice)} $tag"
+                            else "${amountNum(lotAmount)} $tag"
+                            val from = if (source == FundSource.CASH)
+                                "，已从「$CASH_ACCOUNT_NAME」划出 ${wan(res.paidFromCashCny)}" else ""
+                            "已给「${live.name}」加仓 $what（$d 起息）$from。"
+                        } else "加仓没成功：检查金额、日期和活期余额。"
+                    )
+                }
+            ) { Text("确认加仓", fontWeight = FontWeight.Bold) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
@@ -517,6 +721,7 @@ private fun EntryCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onLiquidate: () -> Unit,
+    onTopUp: () -> Unit,
     onTrend: () -> Unit
 ) {
     val s = data.settings
@@ -559,6 +764,15 @@ private fun EntryCard(
                     if (e.currency != Currency.CNY) {
                         Text(
                             "${amountNum(raw)} ${e.currency.tag()}",
+                            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, style = moneyStyle
+                        )
+                    } else if (!isStock && e.accruesMonthly()) {
+                        // v4.2（工单：人民币理财金额不是最新的）：大字按「万」展示时分辨率只有 10 元，
+                        // 每天几块钱的利息看不出来。和美元辅行同口径，补一行精确到分的「当前本金 + 收益」，
+                        // 数字与主值同一条累加链（accruedValueRaw），天天都在动。
+                        val label = if (e.annualRate > 0.0 && e.interestMode != InterestMode.NONE) "当前本息" else "当前余额"
+                        Text(
+                            "$label ${amountNum(raw)} 元",
                             fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, style = moneyStyle
                         )
                     }
@@ -646,6 +860,7 @@ private fun EntryCard(
             if (e.annualRate > 0) tags.add("年化 ${e.annualRate}%")
             if (e.years > 0) tags.add("${yearsText(e.years)} 年")
             if (e.monthlyAdd > 0) tags.add("每月 +${amountNum(e.monthlyAdd)}")
+            if (e.lots.isNotEmpty()) tags.add("加仓 ${e.lots.size} 笔")
             if (e.canLiquidate() && e.fundSource != FundSource.NEW_MONEY) {
                 tags.add("资金来源：${e.fundSource.label()}")
             }
@@ -694,11 +909,23 @@ private fun EntryCard(
                         )
                     }
                     // 自存入以来累计计提：与上面同一套公式、同一套天数，只是区间换成「存入日 → 今天」
-                    e.accruedSinceDeposit(data, today)?.takeIf { it.amountCny > 0.0 }?.let { g ->
-                        Text(
-                            "自存入已计提 ${gainText(g)}",
-                            fontSize = 11.sp, style = moneyStyle, color = c.positive
-                        )
+                    // v4.2：有加仓时改用「余额 − 总本金 − 已发生新增」的收益部分，各笔按自己的起息日计提，
+                    // 与主值同一条链，不会把后存入的钱按最初存入日倒算
+                    if (e.lots.isNotEmpty()) {
+                        val ip = e.interestPortionRaw(today)
+                        if (ip > 0.0) {
+                            Text(
+                                "含收益 +${wan(ip)}（各笔按自己的起息日计提）",
+                                fontSize = 11.sp, style = moneyStyle, color = c.positive
+                            )
+                        }
+                    } else {
+                        e.accruedSinceDeposit(data, today)?.takeIf { it.amountCny > 0.0 }?.let { g ->
+                            Text(
+                                "自存入已计提 ${gainText(g)}",
+                                fontSize = 11.sp, style = moneyStyle, color = c.positive
+                            )
+                        }
                     }
                 }
             }
@@ -733,7 +960,7 @@ private fun EntryCard(
                 )
             } else if (e.annualRate > 0 && e.categoryId != Builtins.STOCK) {
                 Spacer(Modifier.height(4.dp))
-                Text("预计月息 ${yuan(monthlyInterestCny(e, s))} 元", fontSize = 12.sp, color = c.positive)
+                Text("预计月息 ${yuan(monthlyInterestCny(e, s, today))} 元", fontSize = 12.sp, color = c.positive)
             }
 
             if (e.note.isNotBlank()) {
@@ -772,6 +999,9 @@ private fun EntryCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             LinkText("编辑", onClick = onEdit)
+            Spacer(Modifier.width(6.dp))
+            // v4.2：每条持仓都能加仓（理财填金额 + 起息日，股票填股数 + 购入价）
+            LinkText("加仓", onClick = onTopUp)
             Spacer(Modifier.width(6.dp))
             if (e.canLiquidate()) {
                 LinkText("清仓", onClick = onLiquidate)
@@ -2091,6 +2321,23 @@ private fun EntryDialog(
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, style = moneyStyle
                         )
                     }
+                    // v4.2：编辑里也能看到「最新的本金 + 收益」，不再只有原始本金一个数
+                    if (!isNew && d.accruesMonthly()) {
+                        val label = if (d.annualRate > 0.0 && d.interestMode != InterestMode.NONE) "当前本息" else "当前余额"
+                        Text(
+                            "$label ≈ ${wan(d.currentValueCny(settings, today))}" +
+                                    "（本金 ${wan(d.costCny(settings))} + 收益 / 已发生新增）",
+                            fontSize = 12.sp, lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.primary, style = moneyStyle
+                        )
+                    }
+                    if (d.lots.isNotEmpty()) {
+                        Text(
+                            "总本金含 ${d.lots.size} 笔加仓，每笔按自己的起息日计息；改这里的总数不会改各笔的起息日。",
+                            fontSize = 11.sp, lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
 
@@ -2202,6 +2449,31 @@ private fun EntryDialog(
                         }
                     }
                     Spacer(Modifier.height(4.dp))
+                }
+
+                // ===== v4.2：加仓记录（可查看 / 撤销）=====
+                if (d.lots.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("加仓记录（${d.lots.size} 笔）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    d.lots.forEach { lot ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (category.isStock)
+                                    "${lot.date} · ${sharesText(lot.shares)} 股 × ${unitPriceText(lot.price, ticker?.board, d.market)} ${d.currency.tag()}"
+                                else "${lot.date} 起息 · +${amountNum(lot.amount)} ${d.currency.tag()}",
+                                Modifier.weight(1f), fontSize = 12.sp, style = moneyStyle
+                            )
+                            LinkText("撤销", onClick = { d = d.withoutLot(lot.id) }, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    Text(
+                        "撤销一笔会把它从总本金 / 总股数里减掉，点「更新」保存后生效。",
+                        fontSize = 11.sp, lineHeight = 16.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 if (d.years > 0 && (d.annualRate > 0 || d.monthlyAdd > 0)) {

@@ -2,12 +2,14 @@ package com.qoder.tangping.domain
 
 import com.qoder.tangping.data.AppData
 import com.qoder.tangping.data.AssetEntry
+import com.qoder.tangping.data.AssetLot
 import com.qoder.tangping.data.Builtins
 import com.qoder.tangping.data.Currency
 import com.qoder.tangping.data.FundSource
 import com.qoder.tangping.data.InterestMode
 import com.qoder.tangping.data.Repo
 import com.qoder.tangping.data.Settings
+import com.qoder.tangping.data.setEntry
 import kotlin.math.abs
 
 /**
@@ -34,16 +36,29 @@ fun FundSource.hint(): String = when (this) {
     FundSource.SALARY -> "这个月工资 / 奖金新投入的，总资产变多，不从活期扣钱"
 }
 
-/** 只有股票和支付宝理财能清仓；银行储蓄、养老金、公积金本来就是钱，没有「仓位」可卖 */
+/**
+ * 能不能清仓（v4.2 扩围）：股票照旧；**所有理财产品**（银行储蓄、支付宝理财、养老金、公积金、
+ * 自定义类目）都能按当前本息赎回 —— 工单要求「每个理财产品增加加仓和清仓」。
+ * 唯一例外是「0 利息活期」账户自己：清仓回款本来就进它，自己清给自己没有意义。
+ */
 fun AssetEntry.canLiquidate(): Boolean =
-    categoryId == Builtins.STOCK || categoryId == Builtins.ALIPAY
+    categoryId == Builtins.STOCK || name != CASH_ACCOUNT_NAME
 
 /**
  * 清仓能拿回多少人民币：股票按 股数 × 现价，理财按本金。
  * 股票没查到现价时返回 0（不能退回去按买入成本清仓 —— 那是把「买入价」当成了「卖出价」）。
+ * v4.2 起界面对理财走带 today 的 [liquidationCny] 重载（按当前本息）；这一式保留给旧调用点与回归测试。
  */
 fun AssetEntry.liquidationCny(s: Settings): Double =
     if (categoryId == Builtins.STOCK && (shares <= 0.0 || pricePerShare <= 0.0)) 0.0 else valueCny(s)
+
+/**
+ * 清仓能拿回多少人民币（v4.2，带今天）：股票与老口径一致；
+ * **理财 / 储蓄按「当前本金 + 已计提收益」赎回**（[currentValueCny]），不再只退本金 ——
+ * 卡片上显示的是含息余额，清仓却只退本金的话，利息就凭空消失了。
+ */
+fun AssetEntry.liquidationCny(s: Settings, today: java.time.LocalDate): Double =
+    if (categoryId == Builtins.STOCK) liquidationCny(s) else currentValueCny(s, today)
 
 // ===== v3.4：自定义清仓单价 =====
 
@@ -84,15 +99,31 @@ fun AssetEntry.liquidationCnyAt(price: Double?, s: Settings): Double {
     return if (cny.isFinite() && cny > 0.0) cny else 0.0
 }
 
+/** v4.2：理财按当前本息赎回（带今天）；股票与 [liquidationCnyAt] 完全一致 */
+fun AssetEntry.liquidationCnyAt(price: Double?, s: Settings, today: java.time.LocalDate): Double =
+    if (hasCustomLiquidationPrice()) liquidationCnyAt(price, s) else liquidationCny(s, today)
+
 /** 按指定单价清仓的盈亏金额（人民币，正 = 赚到）；没填买入成本时按 0 成本算，界面自己判要不要显示 */
 fun AssetEntry.liquidationPnlCnyAt(price: Double?, s: Settings): Double =
     liquidationCnyAt(price, s) - costCny(s)
+
+/** v4.2：理财按当前本息算已实现盈亏（收益部分也是赚到的钱） */
+fun AssetEntry.liquidationPnlCnyAt(price: Double?, s: Settings, today: java.time.LocalDate): Double =
+    liquidationCnyAt(price, s, today) - costCny(s)
 
 /** 按指定单价清仓的盈亏百分数（相对买入总成本）。没成本 / 没回款做分子则 null，界面显示「—」 */
 fun AssetEntry.liquidationPnlPctAt(price: Double?, s: Settings): Double? {
     val cost = costCny(s)
     if (cost <= 0.0 || !cost.isFinite() || liquidationCnyAt(price, s) <= 0.0) return null
     return (liquidationCnyAt(price, s) - cost) / cost * 100.0
+}
+
+/** v4.2：同 [liquidationPnlPctAt]，理财按当前本息 */
+fun AssetEntry.liquidationPnlPctAt(price: Double?, s: Settings, today: java.time.LocalDate): Double? {
+    val cost = costCny(s)
+    val proceeds = liquidationCnyAt(price, s, today)
+    if (cost <= 0.0 || !cost.isFinite() || proceeds <= 0.0) return null
+    return (proceeds - cost) / cost * 100.0
 }
 
 /**
@@ -124,7 +155,7 @@ fun liquidationDeviationWarn(price: Double?, ref: Double?): Boolean {
  * （外币条目在汇率填 0 时也会走到最后这一条，那是没法折算，不是算错）。
  */
 fun AssetEntry.liquidationPriceProblem(price: Double?, s: Settings): String? = when {
-    !canLiquidate() -> "只有股票和支付宝理财能清仓，这条记录没有可以卖出的仓位"
+    !canLiquidate() -> "「$CASH_ACCOUNT_NAME」是清仓回款的口袋，自己不能清给自己；其他理财产品都能按当前本息赎回"
     !hasCustomLiquidationPrice() -> null
     shares <= 0.0 || !shares.isFinite() -> "这笔股票还没有股数（或股数为 0），算不出能卖多少股，先进「编辑」补上股数"
     price == null -> "清仓单价还没填 —— 按你实际成交的那个价，填每股多少钱"
@@ -233,16 +264,17 @@ data class Liquidation(
 }
 
 /**
- * 清仓：删掉这条持仓，把钱按现价折人民币并进 0 利息活期。
+ * 清仓：删掉这条持仓，把钱折人民币并进 0 利息活期。
  * 不能清仓 / 找不到 / 现价为 0 时返回 null（现价没查到就不许清，免得把持仓清成 0 元）。
  *
- * v3.4 起它等价于「成交价 = 快照现价」那一档，实际按用户填的价走的是 [withLiquidationAt]；
- * 老调用点的判据和金额一个数字都不变。
+ * v3.4 起它等价于「成交价 = 快照现价」那一档，实际按用户填的价走的是 [withLiquidationAt]。
+ * v4.2 起理财 / 储蓄按**当前本息**（[currentValueCny]）赎回，不再只退本金；
+ * 股票与没参与累加的条目一个数字都不变。today 由调用方注入（默认当天）。
  */
-fun AppData.withLiquidation(id: String, s: Settings): Pair<AppData, Liquidation>? {
+fun AppData.withLiquidation(id: String, s: Settings, today: java.time.LocalDate = java.time.LocalDate.now()): Pair<AppData, Liquidation>? {
     val e = entries.firstOrNull { it.id == id } ?: return null
     if (!e.canLiquidate()) return null
-    val proceeds = e.liquidationCny(s)
+    val proceeds = e.liquidationCny(s, today)
     if (proceeds <= 0.0) return null
     return finishLiquidation(e, proceeds, s, priceUsed = if (e.hasCustomLiquidationPrice()) e.pricePerShare else null)
 }
@@ -253,13 +285,13 @@ fun AppData.withLiquidation(id: String, s: Settings): Pair<AppData, Liquidation>
  *
  * 任何一条不合法（不能清仓、没股数、单价 ≤0 / NaN / ∞ / 极端大数、折出来不是正数）都返回 null，
  * 什么都不改 —— 特别是**不会**退回去按买入成本清仓。
- * price 传 null 表示「没填」，股票条目直接拒绝；理财条目不看 price，仍按本金赎回。
+ * price 传 null 表示「没填」，股票条目直接拒绝；理财条目不看 price，v4.2 起按当前本息赎回。
  */
-fun AppData.withLiquidationAt(id: String, price: Double?, s: Settings): Pair<AppData, Liquidation>? {
+fun AppData.withLiquidationAt(id: String, price: Double?, s: Settings, today: java.time.LocalDate = java.time.LocalDate.now()): Pair<AppData, Liquidation>? {
     val e = entries.firstOrNull { it.id == id } ?: return null
     if (!e.canLiquidate()) return null
     if (e.liquidationPriceProblem(price, s) != null) return null
-    val proceeds = e.liquidationCnyAt(price, s)
+    val proceeds = e.liquidationCnyAt(price, s, today)
     if (proceeds <= 0.0 || !proceeds.isFinite()) return null
     return finishLiquidation(e, proceeds, s, priceUsed = if (e.hasCustomLiquidationPrice()) price else null)
 }
@@ -307,8 +339,8 @@ fun Repo.liquidateEntry(id: String, s: Settings): Double? {
  * 按用户填的成交单价清仓落库（v3.4）。
  * 返回这次清仓的结果（回款人民币 + 实际用的单价，界面拿它回话）；不合法时返回 null，一条记录都不会改。
  */
-fun Repo.liquidateEntryAt(id: String, price: Double?, s: Settings): Liquidation? {
-    val (next, liq) = data.withLiquidationAt(id, price, s) ?: return null
+fun Repo.liquidateEntryAt(id: String, price: Double?, s: Settings, today: java.time.LocalDate = java.time.LocalDate.now()): Liquidation? {
+    val (next, liq) = data.withLiquidationAt(id, price, s, today) ?: return null
     data = next
     return liq
 }
@@ -319,3 +351,100 @@ fun Repo.purchaseEntry(e: AssetEntry, s: Settings): Boolean {
     data = next
     return true
 }
+
+// ===== v4.2：加仓 =====
+
+/**
+ * 加仓输入合不合法（纯函数，弹窗直接显示返回的中文原因）：
+ * · 理财 / 储蓄：金额必须是正的有限数；
+ * · 股票：股数、每股购入价都必须是正的有限数（单价沿用清仓那个 10 亿上限，防把总额填成单价）；
+ * · 起息 / 买入日期必须认得出来、且不晚于今天（可以补录过去的买入，不能预记未来的）。
+ */
+fun AssetEntry.topUpProblem(
+    amount: Double,
+    shares: Double,
+    price: Double,
+    date: String,
+    today: java.time.LocalDate
+): String? = when {
+    gainsByMarketValue() && (shares <= 0.0 || !shares.isFinite()) ->
+        "加仓股数要大于 0 —— 填这次实际买入的股数"
+    gainsByMarketValue() && (price <= 0.0 || !price.isFinite()) ->
+        "每股购入价要大于 0 —— 填这次实际成交的单价（${currencyLabel(currency)} / 股）"
+    gainsByMarketValue() && price > LIQUIDATION_PRICE_MAX ->
+        "每股购入价大得离谱（超过 10 亿），多半是把「总成交额」当成「每股价」填了"
+    !gainsByMarketValue() && (amount <= 0.0 || !amount.isFinite()) ->
+        "加仓金额要大于 0 —— 填这次实际存入的金额（${currencyLabel(currency)}）"
+    parseStartDate(date) == null ->
+        "起息日期没认出来，请用 2026-12-16 或 2026/12/16 这种写法"
+    parseStartDate(date)!!.isAfter(today) ->
+        "起息日期还在今天之后，这笔钱还没存进去，先改成实际日期"
+    else -> null
+}
+
+/**
+ * 把一笔加仓并进这条记录：金额（股票还有股数）加到总数上，同时留一条 [AssetLot] 凭据。
+ * 之后 [accruedValueRaw] 会按这笔自己的起息日分段计息，不动原始本金的起算日。
+ */
+fun AssetEntry.withTopUpLot(lot: AssetLot): AssetEntry =
+    if (gainsByMarketValue()) copy(
+        shares = shares + lot.shares,
+        amount = amount + lot.amount,
+        lots = lots + lot
+    ) else copy(amount = amount + lot.amount, lots = lots + lot)
+
+/** 撤销一笔加仓（编辑弹窗里用）：总数减回去，凭据删掉；减穿了夹到 0，绝不出负本金 / 负股数 */
+fun AssetEntry.withoutLot(lotId: String): AssetEntry {
+    val lot = lots.firstOrNull { it.id == lotId } ?: return this
+    val rest = lots.filterNot { it.id == lotId }
+    return if (gainsByMarketValue()) copy(
+        shares = (shares - lot.shares).coerceAtLeast(0.0),
+        amount = (amount - lot.amount).coerceAtLeast(0.0),
+        lots = rest
+    ) else copy(amount = (amount - lot.amount).coerceAtLeast(0.0), lots = rest)
+}
+
+/** 选「0 利息活期」时活期里还差多少（人民币）；<= 0 表示够付 */
+fun AppData.topUpShortfallCny(id: String, lot: AssetLot, source: FundSource, s: Settings): Double {
+    if (source != FundSource.CASH) return 0.0
+    val e = entries.firstOrNull { it.id == id } ?: return 0.0
+    return lot.amount * fxOf(e.currency, s) - cashBalanceCny(s)
+}
+
+/** 一次加仓的结果：更新后的条目 + 凭据 + 从活期划走的人民币（其他来源为 0） */
+data class TopUpResult(val entry: AssetEntry, val lot: AssetLot, val paidFromCashCny: Double)
+
+/**
+ * 加仓落库（纯函数版）：找不到条目 / 活期不够付 → null，什么都不改。
+ * 资金来源与新增买入同一条口径：选活期就从活期扣这笔加仓金额（总资产不变），
+ * 薪资 / 其他新增不动别的记录（总资产变多）。
+ */
+fun AppData.withTopUp(id: String, lot: AssetLot, source: FundSource, s: Settings): Pair<AppData, TopUpResult>? {
+    val e = entries.firstOrNull { it.id == id } ?: return null
+    if (lot.amount <= 0.0 || !lot.amount.isFinite()) return null
+    if (topUpShortfallCny(id, lot, source, s) > 0.0) return null
+    val updated = e.withTopUpLot(lot)
+    var next = copy(entries = entries.map { if (it.id == id) updated else it })
+    var paid = 0.0
+    if (source == FundSource.CASH) {
+        val costCny = lot.amount * fxOf(e.currency, s)
+        val cash = next.cashAccount()
+        if (cash != null) {
+            paid = costCny
+            next = next.copy(entries = next.entries.map {
+                if (it.id == cash.id) it.copy(amount = it.amount - it.cnyToOwn(costCny, s)) else it
+            })
+        }
+    }
+    return next to TopUpResult(updated, lot, paid)
+}
+
+/** 加仓落库；活期不够付 / 条目不存在时返回 null，一条记录都不会改 */
+fun Repo.topUpEntry(id: String, lot: AssetLot, source: FundSource, s: Settings): TopUpResult? {
+    val (next, res) = data.withTopUp(id, lot, source, s) ?: return null
+    data = next
+    return res
+}
+
+/** 撤销一条记录里的一笔加仓（把金额 / 股数减回去） */
+fun Repo.removeLot(entryId: String, lotId: String) = setEntry(entryId) { it.withoutLot(lotId) }

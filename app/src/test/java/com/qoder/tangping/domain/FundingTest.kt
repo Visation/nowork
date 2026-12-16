@@ -91,9 +91,18 @@ class FundingTest {
         assertNull("没查到现价不许清仓，免得清成 0 元", d.withLiquidation(noPrice.id, s))
         assertNull("赎回 0 元没有意义", d.withLiquidation(d.entries[1].id, s))
 
+        // v4.2 口径变更（工单：每个理财产品增加清仓）：银行储蓄也能赎回，
+        // 没利率 / 没日期时按本金赎回，金额与旧口径一致；唯一不能清的是活期账户自己
         val bank = AssetEntry(categoryId = Builtins.BANK, name = "定期", amount = 10_000.0)
-        assertFalse(bank.canLiquidate())
-        assertNull(AppData(entries = listOf(bank)).withLiquidation(bank.id, s))
+        assertTrue("银行储蓄现在能按当前本息赎回", bank.canLiquidate())
+        val (next, liq) = AppData(entries = listOf(bank))
+            .withLiquidation(bank.id, s, java.time.LocalDate.of(2026, 12, 16))!!
+        assertEquals("没利率没日期 → 还是本金", 10_000.0, liq.proceedsCny, 0.5)
+        assertEquals(10_000.0, next.cashBalanceCny(s), 0.5)
+
+        val pocket = cash(5_000.0)
+        assertFalse("活期账户自己不能清给自己", pocket.canLiquidate())
+        assertNull(AppData(entries = listOf(pocket)).withLiquidation(pocket.id, s))
         assertNull(AppData().withLiquidation("不存在的 id", s))
     }
 

@@ -19,6 +19,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
 
 /**
  * v3.4：股票清仓支持自定义清仓价格。
@@ -289,20 +290,30 @@ class LiquidationPriceTest {
         assertEquals(1_000_000_000.0, LIQUIDATION_PRICE_MAX, 0.0)
     }
 
-    /** 银行储蓄 / 养老金 / 公积金根本没有仓位，单价填得再花哨也不能清 */
+    /**
+     * v4.2 口径变更（工单：每个理财产品增加清仓）：银行储蓄 / 养老金 / 公积金都能按当前本息赎回，
+     * 但没有「每股单价」这一栏（传什么价都不看）；唯一仍被拦下的是活期账户自己。
+     */
     @Test
-    fun nonPositionCategoriesStayBlocked() {
+    fun productCategoriesRedeemAtCurrentValueWithoutUnitPrice() {
+        val today = LocalDate.of(2026, 12, 16)
         listOf(Builtins.BANK, Builtins.PENSION, Builtins.HOUSING).forEach { cat ->
-            val e = AssetEntry(
-                categoryId = cat, name = "钱", amount = 10_000.0,
-                shares = 100.0, pricePerShare = 99.0
-            )
-            assertFalse("$cat 不能清仓", e.canLiquidate())
+            val e = AssetEntry(categoryId = cat, name = "钱", amount = 10_000.0)
+            assertTrue("$cat 现在能清仓", e.canLiquidate())
             assertFalse("$cat 没有单价这一栏", e.hasCustomLiquidationPrice())
-            assertNull(AppData(entries = listOf(e)).withLiquidationAt(e.id, 123.0, s))
-            assertNull("老函数也一样拦着", AppData(entries = listOf(e)).withLiquidation(e.id, s))
-            assertTrue(e.liquidationPriceProblem(123.0, s)!!.contains("清仓"))
+            assertNull("$cat 不看单价，没有单价问题", e.liquidationPriceProblem(123.0, s))
+            val (next, liq) = AppData(entries = listOf(e)).withLiquidationAt(e.id, 123.0, s, today)!!
+            assertEquals("$cat 没利率没日期 → 按本金赎回", 10_000.0, liq.proceedsCny, 0.5)
+            assertNull("$cat 的单价不进结果", liq.priceUsed)
+            assertEquals(10_000.0, next.cashBalanceCny(s), 0.5)
         }
+        val pocket = AssetEntry(
+            categoryId = Builtins.BANK, name = CASH_ACCOUNT_NAME, amount = 5_000.0,
+            interestMode = InterestMode.NONE
+        )
+        assertFalse("活期账户自己不能清给自己", pocket.canLiquidate())
+        assertNull(AppData(entries = listOf(pocket)).withLiquidationAt(pocket.id, null, s, today))
+        assertTrue(pocket.liquidationPriceProblem(null, s)!!.contains("清仓"))
         assertNull(AppData().withLiquidationAt("不存在的 id", 10.0, s))
     }
 

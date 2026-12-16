@@ -523,6 +523,12 @@ fun monthlyInterestCny(e: AssetEntry, s: Settings): Double {
     return if (e.annualRate > 0 && e.interestMode != InterestMode.NONE) base * e.annualRate / 100.0 / 12.0 else 0.0
 }
 
+/** v4.2：预计月息按「当前本金 + 已计提收益」估（与卡片主值同口径），不再只按原始本金 */
+fun monthlyInterestCny(e: AssetEntry, s: Settings, today: LocalDate): Double {
+    val base = e.currentValueCny(s, today)
+    return if (e.annualRate > 0 && e.interestMode != InterestMode.NONE) base * e.annualRate / 100.0 / 12.0 else 0.0
+}
+
 /**
  * 增长型年金**初值**：假设这几年里本金除了生活费不再进出别的钱，每月能取多少，
  * 按 `project()` 的支取口径正好在 years 年后取完。

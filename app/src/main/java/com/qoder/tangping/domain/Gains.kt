@@ -235,9 +235,11 @@ fun todayGainLabelFor(entries: List<AssetEntry>, today: LocalDate): String {
 }
 
 
-/** 区间期初值（人民币）：股票 = 基准价 × 股数，理财 / 储蓄 = 本金。算不出来则 null */
+/** 区间期初值（人民币）：股票 = 基准价 × 股数，理财 / 储蓄 = 本金。算不出来则 null。
+ *  v4.2：有过加仓的条目走 [lotPeriodRaw] 的期初口径（期初已持有的钱 + 期内新进的钱）。 */
 fun AssetEntry.periodBaseCny(p: GainPeriod, data: AppData, today: LocalDate): Double? {
     val s = data.settings
+    if (lots.isNotEmpty()) return lotPeriodRaw(p, data, today)?.let { it.second * fxToCny(currency, s) }
     if (!gainsByMarketValue()) return if (amount > 0.0) amount * fxToCny(currency, s) else null
     if (shares <= 0.0 || pricePerShare <= 0.0) return null
     val base = if (p == GainPeriod.TODAY) prevClose else data.baselineOf(this)?.baseFor(p, today) ?: 0.0
@@ -253,9 +255,17 @@ fun AssetEntry.periodBaseCny(p: GainPeriod, data: AppData, today: LocalDate): Do
  * v3.5 起，天数由 [accruedDaysIn] 给出：没填存入日期就是整个区间已经过了几天（v3.4 原样），
  * 填了就从「存入日」起算，存入日落在区间里就把前面的那几天剔掉，还没存入就是 0 天。
  * 股票走的是市值 − 基准，跟这个日期一点关系都没有。
+ *
+ * v4.2：有过加仓的条目走 [lotPeriodRaw] —— 每笔加仓从自己的起息日 / 买入日起算，
+ * 期内新买的那笔按「现价 − 自己的买入价 / 起息后利息」计，绝不按整段区间倒算。
  */
 fun AssetEntry.periodGain(p: GainPeriod, data: AppData, today: LocalDate): Gain? {
     val s = data.settings
+    if (lots.isNotEmpty()) {
+        val (gainRaw, baseRaw) = lotPeriodRaw(p, data, today) ?: return null
+        val fx = fxToCny(currency, s)
+        return Gain(gainRaw * fx, if (baseRaw > 0.0) gainRaw / baseRaw * 100.0 else null)
+    }
     val baseCny = periodBaseCny(p, data, today) ?: return null
     if (gainsByMarketValue()) {
         val nowCny = pricePerShare * shares * fxToCny(currency, s)
@@ -265,6 +275,43 @@ fun AssetEntry.periodGain(p: GainPeriod, data: AppData, today: LocalDate): Gain?
     val days = accruedDaysIn(p, today, startDateOrNull())
     val growth = interestGrowth(annualRate / 100.0, interestMode, days)
     return Gain(baseCny * growth, growth * 100.0)
+}
+
+/**
+ * 有加仓时的区间收益（原币，v4.2）：返回 (收益, 期初基数)，算不出则 null。
+ *
+ * · **股票**：期初前就持有的股数按「现价 − 区间基准价」；期内加仓的那笔按「现价 − 自己的购入价」，
+ *   不把新买的股数按月初基准价倒算涨幅。基数同口径（期初股数×基准价 + 期内股数×购入价）。
+ * · **储蓄 / 理财**：收益 = 累加后余额(今天) − 累加后余额(区间前一天) − 期内进场的本金，
+ *   与主值同一条分段滚存链（[accruedValueWithLots]）；基数 = 期初余额 + 期内进场本金。
+ *   不计息 / 年利率 0 → 收益 0。
+ */
+internal fun AssetEntry.lotPeriodRaw(p: GainPeriod, data: AppData, today: LocalDate): Pair<Double, Double>? {
+    val start = periodStartOf(p, today)
+    if (gainsByMarketValue()) {
+        if (shares <= 0.0 || pricePerShare <= 0.0) return null
+        val ref = if (p == GainPeriod.TODAY) prevClose else data.baselineOf(this)?.baseFor(p, today) ?: 0.0
+        if (ref <= 0.0) return null
+        val baseShares = (shares - lots.sumOf { it.shares }).coerceAtLeast(0.0)
+        var gain = baseShares * (pricePerShare - ref)
+        var base = baseShares * ref
+        lots.forEach { lot ->
+            if (lot.shares <= 0.0) return@forEach
+            val d = lot.dateOrNull()
+            // 期内买入的那笔用自己的购入价做基准；买入价没填（防御）退回区间基准价
+            val lotRef = if (d != null && !d.isBefore(start)) lot.price.takeIf { it > 0.0 } ?: ref else ref
+            gain += lot.shares * (pricePerShare - lotRef)
+            base += lot.shares * lotRef
+        }
+        return if (base > 0.0) gain to base else null
+    }
+    if (annualRate <= 0.0 || interestMode == InterestMode.NONE) return 0.0 to amount.coerceAtLeast(0.0)
+    val vNow = accruedValueWithLots(today)
+    val vBefore = accruedValueWithLots(start.minusDays(1))
+    val addedIn = accrualPieces(today).filter { !it.first.isBefore(start) }.sumOf { it.second }
+    val base = vBefore + addedIn
+    if (base <= 0.0) return null
+    return (vNow - vBefore - addedIn) to base
 }
 
 /**
