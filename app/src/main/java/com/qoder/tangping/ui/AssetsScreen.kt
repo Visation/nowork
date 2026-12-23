@@ -256,11 +256,8 @@ fun AssetsScreen(repo: Repo) {
             e = e,
             data = data,
             onDismiss = { liquidating = null },
-            onDone = { price, got ->
-                actionMsg = if (got != null) {
-                    val at = if (price != null) "按每股 ${price} ${e.currency.tag()} 成交，" else ""
-                    "已清仓「${e.name}」，${at}${wan(got)} 已转入「$CASH_ACCOUNT_NAME」（0 利息）。"
-                } else "清仓没成功：先补全股数和成交价。"
+            onDone = { msg ->
+                actionMsg = msg ?: "减仓 / 清仓没成功：检查数量、成交价和持仓金额。"
                 liquidating = null
             }
         )
@@ -348,13 +345,12 @@ fun AssetsScreen(repo: Repo) {
 }
 
 /**
- * 清仓确认弹窗（v3.4，v4.2 理财按当前本息赎回）。
+ * 减仓 / 清仓确认弹窗（v3.4 自定义单价，v4.2 理财按当前本息，v4.3 支持自定义数量部分减仓）。
  *
- * 股票这一档「清仓单价」可以改：默认按快照现价预填（和 v3.3 及以前完全一致），
- * 但快照常常不是真正成交价 —— 盘中在动、非交易时段拿回来的是昨收、港美股还隔着时区。
- * 回款、盈亏、偏离提示全部跟着用户填的那个价实时重算；价非法就拦住，绝不退回按买入成本清仓。
- * 理财 / 储蓄没有「每股」这个概念，不给它编单价输入；v4.2 起按**当前本金 + 已计提收益**全额赎回，
- * 与卡片主值同一条累加链，利息不再凭空消失。
+ * 数量栏留空 = 全部清仓（股票卖光、理财全额赎回），和 v4.2 及以前逐字同口径；
+ * 填了数量 = 部分减仓：股票按「卖出股数 × 成交价」，理财按「赎回金额（原币，含收益口径）」，
+ * 剩余持仓等比缩减（每笔加仓保留自己的起息日），钱进 0 利息活期，持仓记录不删。
+ * 股票「清仓单价」照旧可改（默认预填快照现价），回款、盈亏、偏离、剩余持仓全部跟着输入实时重算。
  */
 @Composable
 private fun LiquidateDialog(
@@ -362,74 +358,96 @@ private fun LiquidateDialog(
     e: AssetEntry,
     data: AppData,
     onDismiss: () -> Unit,
-    /** 第二个参数 null = 没清成；第一个是这次真正用的成交单价（理财为 null） */
-    onDone: (String?, Double?) -> Unit
+    /** 回话文案：null = 没成交 */
+    onDone: (String?) -> Unit
 ) {
     val c = appColors
     val s = data.settings
     val today = remember { java.time.LocalDate.now() }
-    val isStock = e.hasCustomLiquidationPrice()
-    val tag = e.currency.tag()
+    val live = data.entries.firstOrNull { it.id == e.id } ?: e
+    val isStock = live.hasCustomLiquidationPrice()
+    val tag = live.currency.tag()
     // 现价要跟行情卡一个写法，所以单价走 G 档；代码认不出来时按市场兜底位数
-    val board = parseTicker(e.code, e.market)?.board
+    val board = parseTicker(live.code, live.market)?.board
     // 取到现价就先按现价填着；没现价留空，逼用户先填成交价（老口径在这种持仓上本来就清不了）
-    var priceText by remember(e.id) {
-        mutableStateOf(if (e.pricePerShare > 0.0 && e.pricePerShare.isFinite()) numText(e.pricePerShare) else "")
+    var priceText by remember(live.id) {
+        mutableStateOf(if (live.pricePerShare > 0.0 && live.pricePerShare.isFinite()) numText(live.pricePerShare) else "")
     }
-    val input = if (isStock) e.parseLiquidationPrice(priceText, s) else null
+    // 数量栏（v4.3）：股票 = 卖出股数，理财 = 赎回金额（原币）；留空 = 全部清仓
+    var qtyText by remember(live.id) { mutableStateOf("") }
+    val input = if (isStock) live.parseLiquidationPrice(priceText, s) else null
     val price = if (isStock) input?.price else null
-    val ref = e.pricePerShare.takeIf { it > 0.0 && it.isFinite() }
+    val valueRaw = live.redeemableRaw(s, today)
+    val fullQty = if (isStock) live.shares else valueRaw
+    val qty = if (qtyText.isBlank()) fullQty else qtyText.toDoubleOrNull() ?: -1.0
+    val isFull = qty >= fullQty - fullQty * 1e-6 && qty > 0.0
+    val preview = live.salePreview(qty, price, s, today)
+    // 单价的中文原因走清仓那套（没填 / 非法 / 超上限 / 折不出人民币），数量与余额的归 saleQtyProblem
+    val reason = (if (isStock) input?.reason else null) ?: live.saleQtyProblem(qty, price, s, today)
+    val ref = live.pricePerShare.takeIf { it > 0.0 && it.isFinite() }
     val devPct = liquidationDeviationPct(price, ref)
     val devWarn = liquidationDeviationWarn(price, ref)
-    val proceeds = e.liquidationCnyAt(price, s, today)
-    val proceedsOwn = if (isStock && price != null) e.shares * price
-    else if (e.accruesMonthly()) e.accruedValueRaw(today) else e.amount
-    val cost = e.costCny(s)
-    val pnl = e.liquidationPnlCnyAt(price, s, today)
-    val pnlPct = e.liquidationPnlPctAt(price, s, today)
     val balance = data.cashBalanceCny(s)
-    val reason = when {
-        isStock -> input?.reason
-        proceeds <= 0.0 -> "这笔理财的本金是 0，算不出能赎回多少钱，先补全再清仓。"
-        else -> null
-    }
-    val canGo = reason == null && proceeds > 0.0
+    val canGo = reason == null && preview != null && preview.proceedsCny > 0.0
+
     val head = when {
-        !isStock ->
-            if (e.annualRate > 0.0 && e.interestMode != InterestMode.NONE)
+        !isStock && isFull ->
+            if (live.annualRate > 0.0 && live.interestMode != InterestMode.NONE)
                 "按当前本息全部赎回（本金 + 已计提收益，与卡片上的金额同口径）。"
             else "按当前余额全部赎回（与卡片上的金额同口径）。"
-        e.shares <= 0.0 -> "这笔股票还没填股数，算不出能卖多少股 —— 补上股数再清仓。"
+        !isStock -> "填这次要赎回的金额（$tag，含收益口径）；剩余持仓按本金 + 收益等比缩减，各笔继续按自己的起息日计息。"
+        live.shares <= 0.0 -> "这笔股票还没填股数，算不出能卖多少股 —— 补上股数再减仓 / 清仓。"
         ref != null ->
-            "把 ${sharesText(e.shares)} 股全部卖出，成交价自己填（$tag / 股）。" +
-                    "现价 ${tag}${unitPriceText(ref, board, e.market)}" +
-                    (if (e.priceTime.isNotBlank()) "（${e.priceTime}）" else "（还没刷新过）") +
+            (if (isFull) "把 ${sharesText(live.shares)} 股全部卖出"
+            else "卖出 ${sharesText(qty)} 股（持仓 ${sharesText(live.shares)} 股）") +
+                    "，成交价自己填（$tag / 股）。现价 ${tag}${unitPriceText(ref, board, live.market)}" +
+                    (if (live.priceTime.isNotBlank()) "（${live.priceTime}）" else "（还没刷新过）") +
                     "，非交易时段拿回来的是昨收，可以改成你实际成交的那个价。"
         else ->
-            "${sharesText(e.shares)} 股，但这只股票还没取到现价 —— 必须先手填实际成交价才能清仓，" +
+            "${sharesText(live.shares)} 股，但这只股票还没取到现价 —— 必须先手填实际成交价，" +
                     "不会拿买入成本当成卖出价。"
     }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("清仓「${e.name}」？") },
+        title = { Text(if (isFull) "清仓「${live.name}」？" else "减仓「${live.name}」") },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 Text(head, fontSize = 12.sp, lineHeight = 17.sp)
+                Spacer(Modifier.height(10.dp))
+                // ===== v4.3：数量栏 =====
+                PriceField(
+                    value = qtyText,
+                    onValueChange = { qtyText = it },
+                    label = if (isStock) "卖出股数（留空 = 全部清仓）"
+                    else "赎回金额（$tag，留空 = 全部清仓）",
+                    supporting = if (isStock) "当前持仓 ${sharesText(live.shares)} 股"
+                    else "当前可赎回本息 ${amountNum(valueRaw)} $tag"
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("全部清仓", qtyText.isBlank()) { qtyText = "" }
+                    if (!isStock && valueRaw > 0.0) {
+                        Chip("赎一半", qtyText == numText(valueRaw / 2.0)) { qtyText = numText(valueRaw / 2.0) }
+                    }
+                    if (isStock && live.shares > 0.0) {
+                        Chip("卖一半", qtyText == numText(live.shares / 2.0)) { qtyText = numText(live.shares / 2.0) }
+                    }
+                }
                 if (isStock) {
                     Spacer(Modifier.height(10.dp))
                     PriceField(
                         value = priceText,
                         onValueChange = { priceText = it },
-                        label = "清仓单价（$tag / 股）",
-                        supporting = "填每股实际成交价，币种跟这条记录一致（${currencyLabel(e.currency)}）"
+                        label = "成交单价（$tag / 股）",
+                        supporting = "填每股实际成交价，币种跟这条记录一致（${currencyLabel(live.currency)}）"
                     )
                     Spacer(Modifier.height(4.dp))
                     // 偏离提示：只是问一句「填错了吗」，不拦着确认
                     if (devWarn && devPct != null) {
                         Text(
                             "⚠ 比现价 ${signedPct(devPct)}，偏离超过 ${fmtPctInt(LIQUIDATION_DEVIATION_WARN_PCT)}%，" +
-                                    "确认一下有没有填错（改成现价也可以）。没填错就照样能清仓。",
+                                    "确认一下有没有填错（改成现价也可以）。没填错就照样能成交。",
                             fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.error
                         )
                     } else if (devPct != null) {
@@ -446,33 +464,51 @@ private fun LiquidateDialog(
                     }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (isStock && price != null) {
-                    KeyRow("股数 × 单价", "${amountNum(proceedsOwn)} $tag")
-                }
-                if (!isStock) {
-                    if (e.currency != Currency.CNY) {
-                        KeyRow("本金（原币，含历次加仓）", "${amountNum(e.amount)} $tag")
+                preview?.let { pv ->
+                    if (pv.partial) {
+                        val rem = pv.remaining!!
+                        KeyRow(if (isStock) "卖出股数" else "赎回金额", "${qtyFmtOwn(qty)} $tag")
+                        KeyRow(
+                            if (isStock) "减仓后剩余" else "减仓后剩余本息",
+                            if (isStock) "${sharesText(rem.shares)} 股 · 成本 ${amountNum(rem.amount)} $tag"
+                            else "${amountNum(rem.redeemableRaw(s, today))} $tag（本金 ${amountNum(rem.amount)}）"
+                        )
                     }
-                    val interest = proceeds - cost
-                    if (interest > 0.0) KeyRow("已计提收益", "+${wan(interest)}", color = c.positive)
+                    if (isStock && price != null) {
+                        KeyRow("股数 × 单价", "${amountNum(if (pv.partial) qty * price else live.shares * price)} $tag")
+                    }
+                    if (!isStock) {
+                        if (live.currency != Currency.CNY) {
+                            KeyRow("本金（原币，含历次加仓）", "${amountNum(live.amount)} $tag")
+                        }
+                        val interest = pv.proceedsCny - pv.costCny
+                        if (interest > 0.0) KeyRow(if (pv.partial) "其中收益部分" else "已计提收益", "+${wan(interest)}", color = c.positive)
+                    }
+                    KeyRow(if (pv.partial) "本次回款（折人民币）" else "清仓拿回（折人民币）", wan(pv.proceedsCny), bold = true)
+                    KeyRow(if (isStock) "对应买入成本" else "对应本金（折人民币）", wan(pv.costCny))
+                    KeyRow(
+                        "这笔已实现盈亏",
+                        "${if (pv.pnlCny >= 0) "+" else "−"}${wan(abs(pv.pnlCny))}" +
+                                (if (pv.costCny > 0.0) "（${signedPct(pv.pnlCny / pv.costCny * 100.0)}）" else ""),
+                        // 红涨绿跌，和行情软件、类目总账一个口径
+                        color = if (pv.pnlCny >= 0) Color(0xFFD0483C) else c.positive
+                    )
+                    KeyRow(if (pv.partial) "成交后活期余额（折人民币）" else "清仓后活期余额（折人民币）", wan(balance + pv.proceedsCny))
                 }
-                KeyRow("清仓拿回（折人民币）", if (proceeds > 0.0) wan(proceeds) else "—", bold = true)
-                KeyRow(if (isStock) "买入成本" else "本金（折人民币）", wan(cost))
-                KeyRow(
-                    "这笔已实现盈亏",
-                    if (proceeds > 0.0)
-                        "${if (pnl >= 0) "+" else "−"}${wan(abs(pnl))}" + (pnlPct?.let { "（${signedPct(it)}）" } ?: "")
-                    else "—",
-                    // 红涨绿跌，和行情软件、类目总账一个口径
-                    color = if (proceeds > 0.0 && pnl >= 0) Color(0xFFD0483C) else c.positive
-                )
-                KeyRow("清仓后活期余额（折人民币）", wan(balance + proceeds))
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "这笔持仓会被删掉，钱全额转入「$CASH_ACCOUNT_NAME」（0 利息，不计息）。" +
-                            (if (isStock) "成交价只用来算这次回款，不会改现价，也不留在记录里。" else "") +
-                            (if (e.currency != Currency.CNY) "外币按配置里的汇率折成人民币。" else "") +
-                            (if (e.monthlyAdd > 0) "它还带着每月自动新增 ${amountNum(e.monthlyAdd)}，清仓后一起停掉。" else ""),
+                    if (isFull) "这笔持仓会被删掉，钱全额转入「$CASH_ACCOUNT_NAME」（0 利息，不计息）。"
+                    else "只卖这一部分：持仓保留，按剩余比例缩减，钱转入「$CASH_ACCOUNT_NAME」（0 利息，不计息）。",
+                    fontSize = 12.sp, lineHeight = 17.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    (if (isStock) "成交价只用来算这次回款，不会改现价，也不留在记录里。" else "") +
+                            (if (live.currency != Currency.CNY) "外币按配置里的汇率折成人民币。" else "") +
+                            (if (live.monthlyAdd > 0)
+                                if (isFull) "它还带着每月自动新增 ${amountNum(live.monthlyAdd)}，清仓后一起停掉。"
+                                else "每月自动新增 ${amountNum(live.monthlyAdd)} 会按剩余比例一并缩减，继续定投剩下的仓位。"
+                            else ""),
                     fontSize = 12.sp, lineHeight = 17.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -486,14 +522,27 @@ private fun LiquidateDialog(
             TextButton(
                 enabled = canGo,
                 onClick = {
-                    val liq = repo.liquidateEntryAt(e.id, price, s, today)
-                    onDone(price?.let { numText(it) }, liq?.proceedsCny)
+                    val sale = repo.sellEntry(live.id, qty, price, s, today)
+                    onDone(
+                        if (sale != null) {
+                            val at = if (sale.priceUsed != null) "按每股 ${numText(sale.priceUsed)} $tag 成交，" else ""
+                            if (sale.partial) {
+                                val what = if (isStock) "${sharesText(qty)} 股" else "${amountNum(qty)} $tag"
+                                "已给「${live.name}」减仓 $what，${at}${wan(sale.proceedsCny)} 已转入「$CASH_ACCOUNT_NAME」，剩余持仓继续计息。"
+                            } else {
+                                "已清仓「${live.name}」，${at}${wan(sale.proceedsCny)} 已转入「$CASH_ACCOUNT_NAME」（0 利息）。"
+                            }
+                        } else null
+                    )
                 }
-            ) { Text("确认清仓", fontWeight = FontWeight.Bold) }
+            ) { Text(if (isFull) "确认清仓" else "确认减仓", fontWeight = FontWeight.Bold) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
 }
+
+/** 弹窗回显用户自己填的数：整数不带小数点，跟输入框一个写法 */
+private fun qtyFmtOwn(v: Double): String = numText(v)
 
 /**
  * 加仓弹窗（v4.2）。
@@ -1004,7 +1053,8 @@ private fun EntryCard(
             LinkText("加仓", onClick = onTopUp)
             Spacer(Modifier.width(6.dp))
             if (e.canLiquidate()) {
-                LinkText("清仓", onClick = onLiquidate)
+                // v4.3：弹窗同时支持自定义数量的部分减仓与全部清仓
+                LinkText("减仓/清仓", onClick = onLiquidate)
                 Spacer(Modifier.width(6.dp))
             }
             LinkText("删除", onClick = onDelete, color = MaterialTheme.colorScheme.error)

@@ -448,3 +448,192 @@ fun Repo.topUpEntry(id: String, lot: AssetLot, source: FundSource, s: Settings):
 
 /** 撤销一条记录里的一笔加仓（把金额 / 股数减回去） */
 fun Repo.removeLot(entryId: String, lotId: String) = setEntry(entryId) { it.withoutLot(lotId) }
+
+// ===== v4.3：减仓（部分卖出）与全部清仓 =====
+
+/**
+ * 一次减仓 / 清仓的结果：
+ * remaining null = 全部清仓（持仓整条删除）；部分减仓时剩余持仓**按比例缩减**，
+ * 各笔加仓的起息日 / 单价原样保留，剩下的钱继续按自己的日期滚利息。
+ */
+data class Sale(
+    val remaining: AssetEntry?,
+    /** 这次拿回的人民币 */
+    val proceedsCny: Double,
+    /** 这次卖出对应的本金 / 买入成本（人民币），算已实现盈亏用 */
+    val costCny: Double,
+    /** 这次真正用的成交单价（股票，条目原币 / 股）；理财为 null */
+    val priceUsed: Double? = null
+) {
+    val partial get() = remaining != null
+    val pnlCny get() = proceedsCny - costCny
+}
+
+/**
+ * 这条持仓当前可赎回的余额（原币，v4.3）：与清仓回款同一条链
+ * （股票 = 股数 × 现价，累加条目 = 本金 + 已计提收益，其余 = 本金）；汇率没填算不出，给 0。
+ */
+fun AssetEntry.redeemableRaw(s: Settings, today: java.time.LocalDate): Double {
+    val fx = fxOf(currency, s)
+    if (fx <= 0.0) return 0.0
+    return liquidationCny(s, today) / fx
+}
+
+/**
+ * 减仓输入合不合法（v4.3，纯函数，弹窗直接显示中文原因）：
+ * qty = 股票这次卖出的股数 / 理财这次赎回的金额（原币，含收益口径）；
+ * price 只有股票看（沿用清仓单价那套校验）。qty ≥ 现有总量 = 全部清仓，必须给得出全额回款。
+ */
+fun AssetEntry.saleQtyProblem(
+    qty: Double,
+    price: Double?,
+    s: Settings,
+    today: java.time.LocalDate
+): String? {
+    if (!canLiquidate()) return "「$CASH_ACCOUNT_NAME」是回款的口袋，自己不能减仓；股票和理财产品都可以"
+    if (qty <= 0.0 || !qty.isFinite())
+        return if (gainsByMarketValue()) "卖出股数要大于 0 —— 全部卖出就填总股数（或直接点「全部清仓」）"
+        else "赎回金额要大于 0 —— 全部赎回就按当前本息填（或直接点「全部清仓」）"
+    if (gainsByMarketValue()) {
+        if (shares <= 0.0) return "这笔股票还没有股数，算不出能卖多少股，先进「编辑」补上"
+        if (qty > shares * 1.000001) return "卖出股数（${qtyFmt(qty)}）超过持仓的 ${qtyFmt(shares)} 股 —— 最多全部卖出"
+        return liquidationPriceProblem(price, s)
+    }
+    if (fxOf(currency, s) <= 0.0) return "外币持仓的汇率还没填（配置里补上），折不出人民币回款"
+    val value = redeemableRaw(s, today)
+    if (value <= 0.0) return "这笔${currencyLabel(currency)}理财当前本息是 0，先补全本金 / 日期再赎回"
+    if (qty > value * 1.000001)
+        return "赎回金额（${qtyFmt(qty)}）超过当前本息 ${qtyFmt(value)}（${currencyLabel(currency)}）—— 最多全额赎回"
+    return null
+}
+
+/** 校验文案里的数字：至多 2 位去尾零，不引展示层依赖（domain 纯函数自带一个轻量写法） */
+private fun qtyFmt(v: Double): String =
+    if (v == v.toLong().toDouble()) v.toLong().toString() else "%.2f".format(v)
+
+/**
+ * 部分减仓之后的那条持仓（v4.3，等比缩减，供落库与预览共用同一个数）：
+ * 股票按加权平均成本拆成本次卖出的成本，本金 / 股数 / 各笔加仓按剩余比例缩；
+ * 理财把本金、每月新增与各笔加仓一起按「剩余价值 ÷ 当前本息」缩，
+ * 起息日与单价原样保留 —— 剩下的钱继续按自己的日期滚，绝不重算历史。
+ */
+fun AssetEntry.afterPartialSale(qty: Double, s: Settings, today: java.time.LocalDate): AssetEntry {
+    if (gainsByMarketValue()) {
+        if (shares <= 0.0) return this
+        val avgCost = amount / shares
+        val keep = (shares - qty) / shares
+        return copy(
+            shares = shares - qty,
+            amount = (amount - qty * avgCost).coerceAtLeast(0.0),
+            lots = lots.map { it.copy(shares = it.shares * keep, amount = it.amount * keep) }
+        )
+    }
+    val value = redeemableRaw(s, today)
+    if (value <= 0.0) return this
+    val keep = (value - qty) / value
+    return copy(
+        amount = (amount * keep).coerceAtLeast(0.0),
+        monthlyAdd = monthlyAdd * keep,
+        lots = lots.map { it.copy(amount = it.amount * keep) }
+    )
+}
+
+/** 一次减仓 / 清仓的实时预览（弹窗用它显示回款、剩余、盈亏；与 [withSale] 同一条算式） */
+data class SalePreview(
+    val partial: Boolean,
+    val proceedsCny: Double,
+    /** 这次卖出对应的本金 / 成本（人民币） */
+    val costCny: Double,
+    /** null = 全部清仓 */
+    val remaining: AssetEntry?,
+    val priceUsed: Double?
+) {
+    val pnlCny get() = proceedsCny - costCny
+}
+
+fun AssetEntry.salePreview(
+    qty: Double,
+    price: Double?,
+    s: Settings,
+    today: java.time.LocalDate
+): SalePreview? {
+    if (saleQtyProblem(qty, price, s, today) != null) return null
+    val fx = fxOf(currency, s)
+    if (gainsByMarketValue()) {
+        val p = price ?: return null
+        val full = qty >= shares - shares * 1e-6
+        val avgCost = if (shares > 0.0) amount / shares else 0.0
+        val take = if (full) shares else qty
+        val proceeds = take * p * fx
+        val cost = if (full) amount * fx else take * avgCost * fx
+        return SalePreview(!full, proceeds, cost, if (full) null else afterPartialSale(take, s, today), p)
+    }
+    val value = redeemableRaw(s, today)
+    val full = qty >= value - value * 1e-6
+    return if (full) {
+        SalePreview(false, value * fx, amount * fx, null, null)
+    } else {
+        val keep = (value - qty) / value
+        SalePreview(true, qty * fx, amount * (1.0 - keep) * fx, afterPartialSale(qty, s, today), null)
+    }
+}
+
+/**
+ * 减仓 / 全部清仓落库（v4.3，纯函数版）。
+ *
+ * · qty ≥ 总股数 / 赎回金额 ≥ 当前本息 → **全部清仓**：走既有链路（股票按成交价、理财按当前本息），
+ *   持仓整条删除，钱全额进 0 利息活期；
+ * · 部分减仓 → 持仓保留，走 [afterPartialSale] 等比缩减，回款进活期，剩下的钱继续按各自的起息日滚；
+ * · 任何一条不合法都返回 null，什么都不改。
+ */
+fun AppData.withSale(
+    id: String,
+    qty: Double,
+    price: Double?,
+    s: Settings,
+    today: java.time.LocalDate = java.time.LocalDate.now()
+): Pair<AppData, Sale>? {
+    val e = entries.firstOrNull { it.id == id } ?: return null
+    if (e.saleQtyProblem(qty, price, s, today) != null) return null
+    val fx = fxOf(e.currency, s)
+
+    if (e.gainsByMarketValue()) {
+        if (qty >= e.shares - e.shares * 1e-6) {
+            val (next, liq) = withLiquidationAt(id, price, s, today) ?: return null
+            return next to Sale(null, liq.proceedsCny, liq.costCny, liq.priceUsed)
+        }
+        val p = price ?: return null
+        val avgCost = if (e.shares > 0.0) e.amount / e.shares else 0.0
+        val updated = e.afterPartialSale(qty, s, today)
+        val proceeds = qty * p * fx
+        val cost = qty * avgCost * fx
+        if (proceeds <= 0.0 || !proceeds.isFinite()) return null
+        val next = copy(entries = entries.map { if (it.id == id) updated else it }).putIntoCash(proceeds, s)
+        return next to Sale(updated, proceeds, cost, p)
+    }
+
+    val value = e.redeemableRaw(s, today)
+    if (qty >= value - value * 1e-6) {
+        val (next, liq) = withLiquidationAt(id, null, s, today) ?: return null
+        return next to Sale(null, liq.proceedsCny, liq.costCny, null)
+    }
+    val updated = e.afterPartialSale(qty, s, today)
+    val keep = (value - qty) / value
+    val proceeds = qty * fx
+    val cost = e.amount * (1.0 - keep) * fx
+    val next = copy(entries = entries.map { if (it.id == id) updated else it }).putIntoCash(proceeds, s)
+    return next to Sale(updated, proceeds, cost, null)
+}
+
+/** 减仓 / 清仓落库；输入不合法返回 null，一条记录都不会改 */
+fun Repo.sellEntry(
+    id: String,
+    qty: Double,
+    price: Double?,
+    s: Settings,
+    today: java.time.LocalDate = java.time.LocalDate.now()
+): Sale? {
+    val (next, sale) = data.withSale(id, qty, price, s, today) ?: return null
+    data = next
+    return sale
+}
