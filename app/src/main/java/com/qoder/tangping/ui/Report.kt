@@ -8,6 +8,8 @@ import com.qoder.tangping.data.FlowCycle
 import com.qoder.tangping.domain.GainPeriod
 import com.qoder.tangping.domain.Plan
 import com.qoder.tangping.domain.currentValueCny
+import com.qoder.tangping.domain.currentValueCnyDeducted
+import com.qoder.tangping.domain.totalCnyDeducted
 import com.qoder.tangping.domain.gainsByMarketValue
 import com.qoder.tangping.domain.periodTotal
 import com.qoder.tangping.domain.startDateOrNull
@@ -46,7 +48,7 @@ data class ReportSpec(
 
 fun buildReport(data: AppData, plan: Plan, today: LocalDate, stamp: String): ReportSpec {
     val s = data.settings
-    val total = data.entries.sumOf { it.currentValueCny(s, today) }
+    val total = data.totalCnyDeducted(today)
 
     // 没设目标线时 target / progress / gapToTarget 全是 0，照原样写进报表就成了「完成度 0%、还差 0 元」
     val progressRows = listOfNotNull(
@@ -111,7 +113,7 @@ fun buildReport(data: AppData, plan: Plan, today: LocalDate, stamp: String): Rep
     }
 
     val byCategory = data.categories.map { c ->
-        c.label to data.entries.filter { it.categoryId == c.id }.sumOf { it.currentValueCny(s, today) }
+        c.label to data.entries.filter { it.categoryId == c.id }.sumOf { it.currentValueCnyDeducted(data, today, today) }
     }.filter { it.second > 0 }.sortedByDescending { it.second }.take(5)
     val allocationRows = byCategory.map { (label, v) ->
         ReportRow(label, wan(v), note = if (total > 0) pct(v / total) else "—")

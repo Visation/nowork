@@ -451,7 +451,15 @@ fun AssetEntry.yearsToMaturity(today: LocalDate): Double = monthsToMaturity(toda
  */
 fun AssetEntry.maturityCny(s: Settings, today: LocalDate): Double {
     if (!accruesMonthly()) return maturityCnyV35(s, today)
-    val base = accruedValueRaw(today)
+    return maturityRawFrom(accruedValueRaw(today), amount + accrualPeriods(today) * monthlyAdd, today)
+        .let { toCny(it, currency, s) }
+}
+
+/**
+ * 从给定基数滚「今天 → 到期日」的剩余期限（v4.4 抽出，供扣减后的池子复用同一条式子）：
+ * [base] 是滚存基数（当前本息），[principal] 是其中的本金口径（单利的未来利息只对本金计）。
+ */
+fun AssetEntry.maturityRawFrom(base: Double, principal: Double, today: LocalDate): Double {
     val months = monthsToMaturity(today)
     val r = annualRate / 100.0
     val rm = if (interestMode == InterestMode.NONE) 0.0 else r / 12.0
@@ -459,7 +467,7 @@ fun AssetEntry.maturityCny(s: Settings, today: LocalDate): Double {
     val due = maturityDate()
     val leftDays = if (due != null) (daysToMaturity(today) ?: 0L).coerceAtLeast(0L).toInt()
     else (years * 365.0).toInt()
-    val raw = when {
+    return when {
         months <= 0.0 -> base
         interestMode == InterestMode.COMPOUND && rm > 0.0 && a > 0.0 -> {
             // V_k = V_{k-1}×(1+rm) + A 的闭式：当前值滚剩余月数 + 每月新增年金
@@ -471,8 +479,8 @@ fun AssetEntry.maturityCny(s: Settings, today: LocalDate): Double {
         interestMode == InterestMode.SIMPLE && rm > 0.0 -> {
             // 单利按日：基数不含累计利息；未来新增自其累加日起计天
             val n = accrualPeriods(today)
-            val b0 = amount + n * a
-            val i0 = base - b0
+            val b0 = principal.coerceAtLeast(0.0)
+            val i0 = (base - (amount + n * a)).coerceAtLeast(0.0)
             val horizon = today.plusDays(leftDays.toLong())
             var k = n + 1
             var cnt = 0
@@ -491,7 +499,6 @@ fun AssetEntry.maturityCny(s: Settings, today: LocalDate): Double {
         }
         else -> base + a * months
     }
-    return toCny(raw, currency, s)
 }
 
 /** v3.5 的原式：只滚「今天 → 到期日」剩下的那截期限，从本金起算 */
@@ -833,8 +840,8 @@ fun computePlan(data: AppData, today: LocalDate = LocalDate.now()): Plan {
     // 所有判据都走同一个 Ctx，省得「推荐岁数」和「攒钱策略」两套口径各算一遍基础量
     val cx = ctxOf(data, today)
 
-    val totalNow = data.entries.sumOf { it.currentValueCny(s, today) }
-    val maturityTotal = data.entries.sumOf { it.maturityCny(s, today) }
+    val totalNow = data.totalCnyDeducted(today)
+    val maturityTotal = data.entries.sumOf { data.maturityCnyDeducted(it, today) }
     val target = cx.target
     val targetSource = targetSourceOf(s)
     val progress = if (target > 0) totalNow / target else 0.0
@@ -1021,7 +1028,7 @@ private fun kidTotalNow(s: Settings): Double {
 
 private fun ctxOf(data: AppData, today: LocalDate): Ctx {
     val s = data.settings
-    val totalNow = data.entries.sumOf { it.currentValueCny(s, today) }
+    val totalNow = data.totalCnyDeducted(today)
     val emergencyWant = emergencyOf(s)
     val kidWant = kidTotalNow(s)
     // 预留不能超过手上真有的钱：先保应急金，再保教育金，剩下的才是可支取本金。
@@ -1294,7 +1301,7 @@ fun lieFlatStrategy(data: AppData, today: LocalDate = LocalDate.now()): LieFlatS
 fun categoryTotals(data: AppData, today: LocalDate = LocalDate.now()): List<Pair<String, Double>> =
     data.categories.map { cat ->
         cat.label to data.entries.filter { it.categoryId == cat.id }
-            .sumOf { it.currentValueCny(data.settings, today) }
+            .sumOf { it.currentValueCnyDeducted(data, today, today) }
     }
 
 

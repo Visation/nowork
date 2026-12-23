@@ -20,10 +20,16 @@ import com.qoder.tangping.data.*
 import com.qoder.tangping.domain.FlowDuration
 import com.qoder.tangping.domain.FlowStart
 import com.qoder.tangping.domain.FlowWindowEdit
+import com.qoder.tangping.domain.canBeExpensePool
+import com.qoder.tangping.domain.cashAccount
 import com.qoder.tangping.domain.computePlan
+import com.qoder.tangping.domain.currentValueCnyDeducted
+import com.qoder.tangping.domain.occurrenceDates
+import com.qoder.tangping.domain.parseStartDate
 import com.qoder.tangping.domain.flowDurationModeOf
 import com.qoder.tangping.domain.flowStartModeOf
 import com.qoder.tangping.domain.resolveFlowWindow
+import java.time.LocalDate
 
 @Composable
 fun CashflowScreen(repo: Repo) {
@@ -34,6 +40,7 @@ fun CashflowScreen(repo: Repo) {
     var editing by remember { mutableStateOf<CashFlowItem?>(null) }
     var deleting by remember { mutableStateOf<CashFlowItem?>(null) }
 
+    val today = remember { LocalDate.now() }
     val incomes = data.cashFlows.filter { it.isIncome }
     val expenses = data.cashFlows.filter { !it.isIncome }
     val nowAge = data.settings.currentAge
@@ -95,6 +102,8 @@ fun CashflowScreen(repo: Repo) {
             icon = "💵",
             items = incomes,
             currentAge = nowAge,
+            data = data,
+            today = today,
             onAdd = { showIncome = true; editing = null },
             onEdit = { editing = it; showIncome = true },
             onDelete = { deleting = it }
@@ -104,6 +113,8 @@ fun CashflowScreen(repo: Repo) {
             icon = "🧾",
             items = expenses,
             currentAge = nowAge,
+            data = data,
+            today = today,
             onAdd = { showExpense = true; editing = null },
             onEdit = { editing = it; showExpense = true },
             onDelete = { deleting = it }
@@ -125,7 +136,10 @@ fun CashflowScreen(repo: Repo) {
                         "这些现金流在上班那几年也照常计入攒钱阶段（v2.1），不是躺平后才开始算；金额按通胀逐年上浮。" +
                         "v3.3 起它们也真的进了首页那句「预计 X 年后够上目标线」和「躺平前的积累」那条曲线 —— " +
                         "以前这两处只按「每月自动新增」滚，记了房贷、退休金都不动，现在按同一个月度账本重算。" +
-                        "模型仍按年推演：季度 / 年内哪个月付、付完还生不生利息它不分，只认那一年真正走账的那几个月的合计。",
+                        "模型仍按年推演：季度 / 年内哪个月付、付完还生不生利息它不分，只认那一年真正走账的那几个月的合计。" +
+                        "v4.4 起支出还能选「资金来源」：挂到活期或某笔理财上，就从扣款起始日起按周期真实滚扣那笔钱 —— " +
+                        "扣减当日先把池子连本带息滚到当天，被扣走的部分一并出账，剩下的钱继续按各自的起息日往后滚利息，" +
+                        "资产页的数字会跟着真实花掉的钱走；删除这笔支出，它对池子的滚扣也一并回退。",
                 fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -137,6 +151,8 @@ fun CashflowScreen(repo: Repo) {
             initial = editing,
             currentAge = data.settings.currentAge,
             planUntilAge = data.settings.planUntilAge,
+            data = data,
+            today = today,
             onDismiss = { showIncome = false; showExpense = false; editing = null },
             onSave = { item ->
                 if (editing == null) repo.addCashFlow(item) else repo.edit { d ->
@@ -151,7 +167,9 @@ fun CashflowScreen(repo: Repo) {
         DeleteConfirm(
             what = if (d.isIncome) "这笔额外收入" else "这笔额外支出",
             detail = "「${d.name}」 · ${yuan(d.monthlyAmount)} ${d.amountUnit()} · ${d.ageRangeText(nowAge)}",
-            warning = "删除后首页的「躺平后实际每月可花」会立即重算。",
+            warning = "删除后首页的「躺平后实际每月可花」会立即重算。" +
+                    (if (!d.isIncome && d.sourceEntryId.isNotBlank())
+                        "这笔挂着资金池 —— 删除后它对池子的历次滚扣会一并回退。" else ""),
             onConfirm = { repo.removeCashFlow(d.id); deleting = null },
             onDismiss = { deleting = null }
         )
@@ -164,6 +182,8 @@ private fun FlowList(
     icon: String,
     items: List<CashFlowItem>,
     currentAge: Int,
+    data: AppData,
+    today: LocalDate,
     onAdd: () -> Unit,
     onEdit: (CashFlowItem) -> Unit,
     onDelete: (CashFlowItem) -> Unit
@@ -210,6 +230,7 @@ private fun FlowList(
                             item.ageRangeText(currentAge),
                             if (item.cycle != FlowCycle.MONTHLY && item.monthlyRunRate > 0)
                                 "摊到每月 ${yuan(item.monthlyRunRate)}" else null,
+                            poolTag(item, data, currentAge, today),
                             item.note.ifBlank { null }
                         ).filterNotNull().joinToString(" · "),
                         fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -230,12 +251,26 @@ private fun FlowList(
     }
 }
 
+/** v4.4：支出挂资金池时的行内说明（池子名 + 已滚扣的期数 / 还没到扣款日 / 池子被删了） */
+private fun poolTag(item: CashFlowItem, data: AppData, currentAge: Int, today: LocalDate): String? {
+    if (item.isIncome || item.sourceEntryId.isBlank()) return null
+    val pool = data.entries.firstOrNull { it.id == item.sourceEntryId }
+        ?: return "资金池已删除（不再滚扣）"
+    val dates = item.occurrenceDates(today, today, currentAge)
+    return "从「${pool.name}」扣" + when {
+        dates.isEmpty() -> " · 未到扣款日"
+        else -> " · 已扣 ${dates.size} 笔 −${wan(dates.size * item.monthlyAmount)}"
+    }
+}
+
 @Composable
 private fun FlowDialog(
     isIncome: Boolean,
     initial: CashFlowItem?,
     currentAge: Int,
     planUntilAge: Int,
+    data: AppData,
+    today: LocalDate,
     onDismiss: () -> Unit,
     onSave: (CashFlowItem) -> Unit
 ) {
@@ -258,6 +293,20 @@ private fun FlowDialog(
     var startValue by remember { mutableStateOf(startValueOf(initial)) }
     var durMode by remember { mutableStateOf(if (initial == null) FlowDuration.FOREVER else flowDurationModeOf(initial)) }
     var durValue by remember { mutableStateOf(durationValueOf(initial)) }
+    // v4.4：支出可选资金池 —— 挂上就按周期真实滚扣；新增支出默认预扣「活期存款」，编辑老条目保持「不真扣」
+    val cashPoolId = data.cashAccount()?.id ?: ""
+    var sourceId by remember {
+        mutableStateOf(initial?.sourceEntryId ?: if (!isIncome && cashPoolId.isNotBlank()) cashPoolId else "")
+    }
+    var deductStart by remember { mutableStateOf(initial?.deductStart ?: "") }
+    val expensePools = data.entries.filter { it.canBeExpensePool() }
+    val dsErr = when {
+        sourceId.isBlank() -> null
+        deductStart.isBlank() -> null
+        parseStartDate(deductStart) == null -> "扣款起始日没认出来，写成 2026-12-17 这样（分隔符可用 - / .）"
+        parseStartDate(deductStart)!!.isAfter(today) -> "扣款起始日还在今天之后 —— 这笔钱还没花，改成实际日期或留空（保存当天起扣）"
+        else -> null
+    }
 
     // 口径全部走模型本身（CashFlowItem + resolveFlowWindow），界面上不另算一套，省得「显示的」和「算的」不一致
     val oa = onceAge.toInt().coerceIn(0, 120)
@@ -332,6 +381,49 @@ private fun FlowDialog(
                         color = if (onceMissing || onceOutside) c.negative else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                // ===== v4.4：资金来源（真实扣减资金池）=====
+                if (!isIncome) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("资金来源（真实扣减资金池）", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                        Chip("不真扣（只进推演）", sourceId.isBlank()) { sourceId = "" }
+                        expensePools.forEach { pool ->
+                            Chip(pool.name, sourceId == pool.id) { sourceId = pool.id }
+                        }
+                    }
+                    val poolNow = expensePools.firstOrNull { it.id == sourceId }
+                    if (poolNow != null) {
+                        Text(
+                            "「${poolNow.name}」当前 ${wan(poolNow.currentValueCnyDeducted(data, today, today))} · " +
+                                    (if (cycle == FlowCycle.ONCE) "一次性：按下面的扣款日整笔扣一次"
+                                     else "循环：从扣款起始日起每${cycle.label.removePrefix("每")}扣 ${yuan(amount)}，已过去的期数一次补扣") +
+                                    "；不够扣会扣成负数并亮红。",
+                            fontSize = 11.sp, lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        TextFieldRow(
+                            deductStart, { deductStart = it },
+                            "扣款起始日（留空 = 保存当天起扣）",
+                            supporting = dsErr?.let { "⚠ $it" } ?:
+                                "这笔支出从这天起真实从池子里走账；池子卡片上会显示「已扣 N 笔」"
+                        )
+                        Row(Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState())) {
+                            Chip("今天", deductStart == today.toString()) { deductStart = today.toString() }
+                            Chip("每月 1 号", deductStart == today.withDayOfMonth(1).toString()) {
+                                deductStart = today.withDayOfMonth(1).toString()
+                            }
+                            Chip("清空", deductStart.isBlank()) { deductStart = "" }
+                        }
+                    } else if (sourceId.isBlank()) {
+                        Text(
+                            "不挂池 = 这笔只在躺平推演里扣本金，不改资产页的真实余额。",
+                            fontSize = 11.sp, lineHeight = 16.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 Spacer(Modifier.height(8.dp))
                 TextFieldRow(category, { category = it }, "标签（如：固定 / 阶段性的）")
                 Spacer(Modifier.height(8.dp))
@@ -400,8 +492,19 @@ private fun FlowDialog(
         confirmButton = {
             TextButton(
                 // 起始 / 持续填得不合法就拦住保存，理由已经写在弹窗里
-                enabled = !onceMissing && window.valid,
-                onClick = { onSave(preview.copy(id = initial?.id ?: newId(), name = name.ifBlank { if (isIncome) "收入" else "支出" })) }
+                enabled = !onceMissing && window.valid && dsErr == null,
+                onClick = {
+                    val normStart = if (!isIncome && sourceId.isNotBlank())
+                        (parseStartDate(deductStart) ?: today).toString() else deductStart
+                    onSave(
+                        preview.copy(
+                            id = initial?.id ?: newId(),
+                            name = name.ifBlank { if (isIncome) "收入" else "支出" },
+                            sourceEntryId = if (isIncome) "" else sourceId,
+                            deductStart = normStart
+                        )
+                    )
+                }
             ) { Text("保存", fontWeight = FontWeight.Bold) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }

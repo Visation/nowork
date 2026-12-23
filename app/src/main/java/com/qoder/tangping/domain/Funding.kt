@@ -274,10 +274,20 @@ data class Liquidation(
 fun AppData.withLiquidation(id: String, s: Settings, today: java.time.LocalDate = java.time.LocalDate.now()): Pair<AppData, Liquidation>? {
     val e = entries.firstOrNull { it.id == id } ?: return null
     if (!e.canLiquidate()) return null
-    val proceeds = e.liquidationCny(s, today)
+    val proceeds = liquidationCnyFor(e, s, today)
     if (proceeds <= 0.0) return null
     return finishLiquidation(e, proceeds, s, priceUsed = if (e.hasCustomLiquidationPrice()) e.pricePerShare else null)
 }
+
+/**
+ * 这条持仓现在清掉能拿回多少人民币（v4.4，带账本上下文）：
+ * 股票与旧口径一致；理财 / 储蓄按**扣减后的当前本息**（真实花出去的钱不能再算回来）。
+ * 没挂支出的池子与 v4.2 完全一致（走传入的 s，不另拿 data.settings）。
+ */
+fun AppData.liquidationCnyFor(e: AssetEntry, s: Settings, today: java.time.LocalDate): Double =
+    if (e.gainsByMarketValue()) e.liquidationCny(s, today)
+    else if (e.hasDeductionsOn(this, today, today)) e.currentValueCnyDeducted(this, today, today)
+    else e.currentValueCny(s, today)
 
 /**
  * 按**用户填的成交单价**清仓（v3.4）。单价用这条记录自己的币种（CNY / USD / HKD），
@@ -291,7 +301,7 @@ fun AppData.withLiquidationAt(id: String, price: Double?, s: Settings, today: ja
     val e = entries.firstOrNull { it.id == id } ?: return null
     if (!e.canLiquidate()) return null
     if (e.liquidationPriceProblem(price, s) != null) return null
-    val proceeds = e.liquidationCnyAt(price, s, today)
+    val proceeds = if (e.hasCustomLiquidationPrice()) e.liquidationCnyAt(price, s) else liquidationCnyFor(e, s, today)
     if (proceeds <= 0.0 || !proceeds.isFinite()) return null
     return finishLiquidation(e, proceeds, s, priceUsed = if (e.hasCustomLiquidationPrice()) price else null)
 }
@@ -479,6 +489,13 @@ fun AssetEntry.redeemableRaw(s: Settings, today: java.time.LocalDate): Double {
     return liquidationCny(s, today) / fx
 }
 
+/** v4.4：账本感知 —— 挂了支出池的条目要按**扣减后**的可赎回余额 */
+fun AppData.redeemableRawFor(e: AssetEntry, s: Settings, today: java.time.LocalDate): Double {
+    val fx = fxOf(e.currency, s)
+    if (fx <= 0.0) return 0.0
+    return liquidationCnyFor(e, s, today) / fx
+}
+
 /**
  * 减仓输入合不合法（v4.3，纯函数，弹窗直接显示中文原因）：
  * qty = 股票这次卖出的股数 / 理财这次赎回的金额（原币，含收益口径）；
@@ -489,6 +506,23 @@ fun AssetEntry.saleQtyProblem(
     price: Double?,
     s: Settings,
     today: java.time.LocalDate
+): String? = saleQtyCheck(qty, price, s, redeemableRaw(s, today))
+
+/** v4.4：账本感知版 —— 赎回上限按扣减后的当前本息 */
+fun AppData.saleQtyProblemFor(
+    e: AssetEntry,
+    qty: Double,
+    price: Double?,
+    s: Settings,
+    today: java.time.LocalDate
+): String? = e.saleQtyCheck(qty, price, s, redeemableRawFor(e, s, today))
+
+/** 减仓输入的共用判定；value = 该池当前可赎回余额（原币，口径由调用方决定） */
+private fun AssetEntry.saleQtyCheck(
+    qty: Double,
+    price: Double?,
+    s: Settings,
+    value: Double
 ): String? {
     if (!canLiquidate()) return "「$CASH_ACCOUNT_NAME」是回款的口袋，自己不能减仓；股票和理财产品都可以"
     if (qty <= 0.0 || !qty.isFinite())
@@ -500,7 +534,6 @@ fun AssetEntry.saleQtyProblem(
         return liquidationPriceProblem(price, s)
     }
     if (fxOf(currency, s) <= 0.0) return "外币持仓的汇率还没填（配置里补上），折不出人民币回款"
-    val value = redeemableRaw(s, today)
     if (value <= 0.0) return "这笔${currencyLabel(currency)}理财当前本息是 0，先补全本金 / 日期再赎回"
     if (qty > value * 1.000001)
         return "赎回金额（${qtyFmt(qty)}）超过当前本息 ${qtyFmt(value)}（${currencyLabel(currency)}）—— 最多全额赎回"
@@ -517,7 +550,14 @@ private fun qtyFmt(v: Double): String =
  * 理财把本金、每月新增与各笔加仓一起按「剩余价值 ÷ 当前本息」缩，
  * 起息日与单价原样保留 —— 剩下的钱继续按自己的日期滚，绝不重算历史。
  */
-fun AssetEntry.afterPartialSale(qty: Double, s: Settings, today: java.time.LocalDate): AssetEntry {
+fun AssetEntry.afterPartialSale(qty: Double, s: Settings, today: java.time.LocalDate): AssetEntry =
+    afterPartialSaleRaw(qty, redeemableRaw(s, today))
+
+/** v4.4：账本感知版 —— 理财的缩减比例按扣减后的当前本息算 */
+fun AppData.afterPartialSaleFor(e: AssetEntry, qty: Double, s: Settings, today: java.time.LocalDate): AssetEntry =
+    e.afterPartialSaleRaw(qty, redeemableRawFor(e, s, today))
+
+private fun AssetEntry.afterPartialSaleRaw(qty: Double, value: Double): AssetEntry {
     if (gainsByMarketValue()) {
         if (shares <= 0.0) return this
         val avgCost = amount / shares
@@ -528,7 +568,6 @@ fun AssetEntry.afterPartialSale(qty: Double, s: Settings, today: java.time.Local
             lots = lots.map { it.copy(shares = it.shares * keep, amount = it.amount * keep) }
         )
     }
-    val value = redeemableRaw(s, today)
     if (value <= 0.0) return this
     val keep = (value - qty) / value
     return copy(
@@ -556,8 +595,27 @@ fun AssetEntry.salePreview(
     price: Double?,
     s: Settings,
     today: java.time.LocalDate
+): SalePreview? = salePreviewImpl(qty, price, s, redeemableRaw(s, today))
+
+/** v4.4：账本感知预览 —— 上限与剩余都按扣减后的余额 */
+fun AppData.salePreviewFor(
+    e: AssetEntry,
+    qty: Double,
+    price: Double?,
+    s: Settings,
+    today: java.time.LocalDate
 ): SalePreview? {
-    if (saleQtyProblem(qty, price, s, today) != null) return null
+    if (saleQtyProblemFor(e, qty, price, s, today) != null) return null
+    return e.salePreviewImpl(qty, price, s, redeemableRawFor(e, s, today))
+}
+
+private fun AssetEntry.salePreviewImpl(
+    qty: Double,
+    price: Double?,
+    s: Settings,
+    value: Double
+): SalePreview? {
+    if (saleQtyCheck(qty, price, s, value) != null) return null
     val fx = fxOf(currency, s)
     if (gainsByMarketValue()) {
         val p = price ?: return null
@@ -566,15 +624,14 @@ fun AssetEntry.salePreview(
         val take = if (full) shares else qty
         val proceeds = take * p * fx
         val cost = if (full) amount * fx else take * avgCost * fx
-        return SalePreview(!full, proceeds, cost, if (full) null else afterPartialSale(take, s, today), p)
+        return SalePreview(!full, proceeds, cost, if (full) null else afterPartialSaleRaw(take, value), p)
     }
-    val value = redeemableRaw(s, today)
     val full = qty >= value - value * 1e-6
     return if (full) {
         SalePreview(false, value * fx, amount * fx, null, null)
     } else {
         val keep = (value - qty) / value
-        SalePreview(true, qty * fx, amount * (1.0 - keep) * fx, afterPartialSale(qty, s, today), null)
+        SalePreview(true, qty * fx, amount * (1.0 - keep) * fx, afterPartialSaleRaw(qty, value), null)
     }
 }
 
@@ -594,7 +651,7 @@ fun AppData.withSale(
     today: java.time.LocalDate = java.time.LocalDate.now()
 ): Pair<AppData, Sale>? {
     val e = entries.firstOrNull { it.id == id } ?: return null
-    if (e.saleQtyProblem(qty, price, s, today) != null) return null
+    if (saleQtyProblemFor(e, qty, price, s, today) != null) return null
     val fx = fxOf(e.currency, s)
 
     if (e.gainsByMarketValue()) {
@@ -604,7 +661,7 @@ fun AppData.withSale(
         }
         val p = price ?: return null
         val avgCost = if (e.shares > 0.0) e.amount / e.shares else 0.0
-        val updated = e.afterPartialSale(qty, s, today)
+        val updated = afterPartialSaleFor(e, qty, s, today)
         val proceeds = qty * p * fx
         val cost = qty * avgCost * fx
         if (proceeds <= 0.0 || !proceeds.isFinite()) return null
@@ -612,12 +669,12 @@ fun AppData.withSale(
         return next to Sale(updated, proceeds, cost, p)
     }
 
-    val value = e.redeemableRaw(s, today)
+    val value = redeemableRawFor(e, s, today)
     if (qty >= value - value * 1e-6) {
         val (next, liq) = withLiquidationAt(id, null, s, today) ?: return null
         return next to Sale(null, liq.proceedsCny, liq.costCny, null)
     }
-    val updated = e.afterPartialSale(qty, s, today)
+    val updated = afterPartialSaleFor(e, qty, s, today)
     val keep = (value - qty) / value
     val proceeds = qty * fx
     val cost = e.amount * (1.0 - keep) * fx

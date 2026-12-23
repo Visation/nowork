@@ -230,7 +230,20 @@ data class CashFlowItem(
      * 从开始那个月起**持续**几个月（v3.3）。0 = 不启用这条约束，完全沿用 [endAge] / 一直发生的行为。
      * 6 = 只走账 6 个月，18 = 一年半。和 [endAge] 同时填时取**更早结束**的那个（同样是交集）。
      */
-    val durationMonths: Int = 0
+    val durationMonths: Int = 0,
+    /**
+     * 资金来源：这笔支出实际从哪条持仓扣（v4.4，存 [AssetEntry.id]）。
+     * **空串 = 不真扣账，只进躺平推演**（旧文件没有这个键，读进来就是空串，账本一个数字不变）。
+     * 只能挂到储蓄 / 理财这类不计市值的池子；挂上后按 [cycle] 从 [deductStart] 起逐期滚扣，
+     * 每笔扣款当日把该池「本金 + 截至当天的利息」等比缩掉，剩下的钱继续按各自的起息日滚
+     * （见 domain/ExpenseDeduction.kt）。
+     */
+    val sourceEntryId: String = "",
+    /**
+     * 扣款起始日（v4.4，`yyyy-MM-dd`）：循环支出从这一天起按周期滚扣已过去的期数；
+     * 空串 = 保存当天起扣（不追溯历史）。一次性支出挂池时必填 —— 账本只认真实日期，不拿「几岁」猜。
+     */
+    val deductStart: String = ""
 ) {
     /** 这笔现金流在 age 岁那年是否发生 */
     fun activeAt(age: Int): Boolean = when (cycle) {

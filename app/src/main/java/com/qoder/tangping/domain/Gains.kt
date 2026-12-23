@@ -236,16 +236,21 @@ fun todayGainLabelFor(entries: List<AssetEntry>, today: LocalDate): String {
 
 
 /** 区间期初值（人民币）：股票 = 基准价 × 股数，理财 / 储蓄 = 本金。算不出来则 null。
- *  v4.2：有过加仓的条目走 [lotPeriodRaw] 的期初口径（期初已持有的钱 + 期内新进的钱）。 */
+ *  v4.2：有过加仓的条目走 [lotPeriodRaw] 的期初口径（期初已持有的钱 + 期内新进的钱）；
+ *  v4.4：挂了支出池的条目也走它（期初值 = 扣减后余额）。 */
 fun AssetEntry.periodBaseCny(p: GainPeriod, data: AppData, today: LocalDate): Double? {
     val s = data.settings
-    if (lots.isNotEmpty()) return lotPeriodRaw(p, data, today)?.let { it.second * fxToCny(currency, s) }
+    if (usePeriodSplit(data, today)) return lotPeriodRaw(p, data, today)?.let { it.second * fxToCny(currency, s) }
     if (!gainsByMarketValue()) return if (amount > 0.0) amount * fxToCny(currency, s) else null
     if (shares <= 0.0 || pricePerShare <= 0.0) return null
     val base = if (p == GainPeriod.TODAY) prevClose else data.baselineOf(this)?.baseFor(p, today) ?: 0.0
     if (base <= 0.0) return null
     return base * shares * fxToCny(currency, s)
 }
+
+/** 要不要走分段口径（v4.4）：加过仓、或挂了支出池被真实扣过 */
+internal fun AssetEntry.usePeriodSplit(data: AppData, today: LocalDate): Boolean =
+    lots.isNotEmpty() || (!gainsByMarketValue() && hasDeductionsOn(data, today, today))
 
 /**
  * 单条记录的区间收益。
@@ -261,7 +266,7 @@ fun AssetEntry.periodBaseCny(p: GainPeriod, data: AppData, today: LocalDate): Do
  */
 fun AssetEntry.periodGain(p: GainPeriod, data: AppData, today: LocalDate): Gain? {
     val s = data.settings
-    if (lots.isNotEmpty()) {
+    if (usePeriodSplit(data, today)) {
         val (gainRaw, baseRaw) = lotPeriodRaw(p, data, today) ?: return null
         val fx = fxToCny(currency, s)
         return Gain(gainRaw * fx, if (baseRaw > 0.0) gainRaw / baseRaw * 100.0 else null)
@@ -306,12 +311,20 @@ internal fun AssetEntry.lotPeriodRaw(p: GainPeriod, data: AppData, today: LocalD
         return if (base > 0.0) gain to base else null
     }
     if (annualRate <= 0.0 || interestMode == InterestMode.NONE) return 0.0 to amount.coerceAtLeast(0.0)
-    val vNow = accruedValueWithLots(today)
-    val vBefore = accruedValueWithLots(start.minusDays(1))
+    // 与展示主值同一条链（v4.4 含真实扣减）；扣减不是收益，算收益时要加回去。
+    // 期初值一律走「笔模型」（锚点日之前为 0），绝不用「本金照登」的旧快路径，否则差分会把
+    // 还没存入的本金当成亏损
+    val ded = data.poolDeductions(id, today, today)
+    fun vAt(d: LocalDate): Double =
+        if (data.poolDeductions(id, d, today).isNotEmpty()) valueAfterDeductionsRaw(data, d, today)
+        else accruedValueWithLots(d)
+    val vNow = vAt(today)
+    val vBefore = vAt(start.minusDays(1))
     val addedIn = accrualPieces(today).filter { !it.first.isBefore(start) }.sumOf { it.second }
-    val base = vBefore + addedIn
+    val deductedIn = ded.filter { !it.first.isBefore(start) }.sumOf { it.second }
+    val base = vBefore + addedIn - deductedIn
     if (base <= 0.0) return null
-    return (vNow - vBefore - addedIn) to base
+    return (vNow - vBefore - addedIn + deductedIn) to base
 }
 
 /**

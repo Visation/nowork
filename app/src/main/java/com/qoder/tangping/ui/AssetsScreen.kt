@@ -67,7 +67,7 @@ fun AssetsScreen(repo: Repo) {
     // v4.1：按月累加要一个「今天」作参照。remember 不带 key = 本次组合内固定一天，不会因日期翻页自触发重算
     val today = remember { java.time.LocalDate.now() }
     val list = data.entries.filter { it.categoryId == catId }
-    val catTotal = list.sumOf { it.currentValueCny(s, today) }
+    val catTotal = list.sumOf { it.currentValueCnyDeducted(data, today, today) }
     val stockWithCode = if (cat.isStock) list.filter { it.code.isNotBlank() } else emptyList()
     val scope = rememberCoroutineScope()
 
@@ -108,7 +108,7 @@ fun AssetsScreen(repo: Repo) {
                         wan(catTotal), Modifier.weight(1f), fontSize = 27.sp, fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary, style = moneyStyle
                     )
-                    val allTotal = data.entries.sumOf { it.currentValueCny(s, today) }
+                    val allTotal = data.totalCnyDeducted(today)
                     Text(
                         // 全部资产都是 0 时不能算 0/0，那会显示成 NaN%
                         "占全部资产 ${pct(if (allTotal > 0.0) catTotal / allTotal else 0.0)}",
@@ -227,6 +227,7 @@ fun AssetsScreen(repo: Repo) {
     if (showDialog) {
         EntryDialog(
             category = cat,
+            data = data,
             initial = editing,
             settings = s,
             cashBalanceCny = data.cashBalanceCny(s),
@@ -304,7 +305,7 @@ fun AssetsScreen(repo: Repo) {
     deleting?.let { d ->
         DeleteConfirm(
             what = "这笔资产记录",
-            detail = "「${d.name}」 · ${wan(d.currentValueCny(s, today))}",
+            detail = "「${d.name}」 · ${wan(d.currentValueCnyDeducted(data, today, today))}",
             warning = if (d.monthlyAdd > 0)
                 "它还带着每月自动新增 ${amountNum(d.monthlyAdd)}，删除后首页的达标时间会一起变化。"
             else "删除后首页的总资产、走势和每月可支取都会立即重算。",
@@ -377,13 +378,13 @@ private fun LiquidateDialog(
     var qtyText by remember(live.id) { mutableStateOf("") }
     val input = if (isStock) live.parseLiquidationPrice(priceText, s) else null
     val price = if (isStock) input?.price else null
-    val valueRaw = live.redeemableRaw(s, today)
+    val valueRaw = data.redeemableRawFor(live, s, today)
     val fullQty = if (isStock) live.shares else valueRaw
     val qty = if (qtyText.isBlank()) fullQty else qtyText.toDoubleOrNull() ?: -1.0
     val isFull = qty >= fullQty - fullQty * 1e-6 && qty > 0.0
-    val preview = live.salePreview(qty, price, s, today)
+    val preview = data.salePreviewFor(live, qty, price, s, today)
     // 单价的中文原因走清仓那套（没填 / 非法 / 超上限 / 折不出人民币），数量与余额的归 saleQtyProblem
-    val reason = (if (isStock) input?.reason else null) ?: live.saleQtyProblem(qty, price, s, today)
+    val reason = (if (isStock) input?.reason else null) ?: data.saleQtyProblemFor(live, qty, price, s, today)
     val ref = live.pricePerShare.takeIf { it > 0.0 && it.isFinite() }
     val devPct = liquidationDeviationPct(price, ref)
     val devWarn = liquidationDeviationWarn(price, ref)
@@ -471,7 +472,7 @@ private fun LiquidateDialog(
                         KeyRow(
                             if (isStock) "减仓后剩余" else "减仓后剩余本息",
                             if (isStock) "${sharesText(rem.shares)} 股 · 成本 ${amountNum(rem.amount)} $tag"
-                            else "${amountNum(rem.redeemableRaw(s, today))} $tag（本金 ${amountNum(rem.amount)}）"
+                            else "${amountNum(rem.valueAfterDeductionsRaw(data, today, today))} $tag（本金 ${amountNum(rem.amount)}）"
                         )
                     }
                     if (isStock && price != null) {
@@ -661,7 +662,7 @@ private fun TopUpDialog(
                 } else {
                     val nowLabel = if (live.annualRate > 0.0 && live.interestMode != InterestMode.NONE)
                         "当前本息（折人民币）" else "当前余额（折人民币）"
-                    KeyRow(nowLabel, wan(live.currentValueCny(s, today)), bold = true)
+                    KeyRow(nowLabel, wan(live.currentValueCnyDeducted(data, today, today)), bold = true)
                     if (lotAmount > 0.0) {
                         KeyRow("加仓后总本金", wan((live.amount + lotAmount) * fxOf(live.currency, s)))
                     }
@@ -778,9 +779,9 @@ private fun EntryCard(
     val isStock = e.categoryId == Builtins.STOCK
     // 存入 / 买入日期一旦填了，区间收益和到期推算都要按它重算，所以这张卡片先拿到「今天」
     val today = java.time.LocalDate.now()
-    val value = e.currentValueCny(s, today)
+    val value = e.currentValueCnyDeducted(data, today, today)
     // v3.5：填了存入日期就按「距到期剩余期限」滚每月新增；没填时这个值和 maturityCny(s) 一模一样
-    val maturity = e.maturityCny(s, today)
+    val maturity = data.maturityCnyDeducted(e, today)
     // 代码能不能认，直接决定「📈 走势」是真打开还是给一句中文提示
     val ticker = if (isStock) parseTicker(e.code, e.market) else null
     val board = ticker?.board
@@ -790,7 +791,9 @@ private fun EntryCard(
     val hasMarket = isStock && e.shares > 0 && e.pricePerShare > 0
     // v4.1.4：外币辅行与主值同口径 —— 参与累加的条目显示累加后原币余额（含按日利息与已发生新增），
     // 不再显示本金，避免「主值含息、辅行本金」两张皮
-    val raw = if (hasMarket) mv else if (e.accruesMonthly()) e.accruedValueRaw(today) else e.amount
+    val raw = if (hasMarket) mv
+        else if (e.hasDeductionsOn(data, today, today)) e.valueAfterDeductionsRaw(data, today, today)
+        else if (e.accruesMonthly()) e.accruedValueRaw(today) else e.amount
     val sub = if (isStock)
         listOfNotNull(board?.label ?: e.market.label(), e.code.takeIf { it.isNotBlank() })
             .joinToString(" · ")
@@ -910,6 +913,9 @@ private fun EntryCard(
             if (e.years > 0) tags.add("${yearsText(e.years)} 年")
             if (e.monthlyAdd > 0) tags.add("每月 +${amountNum(e.monthlyAdd)}")
             if (e.lots.isNotEmpty()) tags.add("加仓 ${e.lots.size} 笔")
+            // v4.4：挂了资金池的支出会从这里真实滚扣（连本带息按扣减日出账）
+            val ded = data.deductedSoFar(e.id, today)
+            if (ded.first > 0) tags.add("已扣支出 ${ded.first} 笔 −${wan(ded.second)}")
             if (e.canLiquidate() && e.fundSource != FundSource.NEW_MONEY) {
                 tags.add("资金来源：${e.fundSource.label()}")
             }
@@ -917,6 +923,18 @@ private fun EntryCard(
             if (e.currency == Currency.HKD) tags.add("汇率 ${s.hkdToCny}")
             if (tags.isNotEmpty()) {
                 Text(tags.joinToString(" · "), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (!isStock && value < 0.0) {
+                Text(
+                    "⚠ 支出扣穿了 —— 已比本金多出 −${wan(-value)}，请核对挂在这笔上的支出金额 / 起始日。",
+                    fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.error
+                )
+            }
+            if (!isStock && data.hasSkippedPoolDeductions(e.id)) {
+                Text(
+                    "这笔挂了支出但汇率没填（${currencyLabel(e.currency)}），这些扣款暂时折不出、没进账 —— 去「配置」补汇率。",
+                    fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.error
+                )
             }
 
             // 今日 / 本周 / 本月 / 本年收益（v2.4）：股票按基准价，储蓄理财按年利率计提
@@ -960,8 +978,8 @@ private fun EntryCard(
                     // 自存入以来累计计提：与上面同一套公式、同一套天数，只是区间换成「存入日 → 今天」
                     // v4.2：有加仓时改用「余额 − 总本金 − 已发生新增」的收益部分，各笔按自己的起息日计提，
                     // 与主值同一条链，不会把后存入的钱按最初存入日倒算
-                    if (e.lots.isNotEmpty()) {
-                        val ip = e.interestPortionRaw(today)
+                    if (e.lots.isNotEmpty() || e.hasDeductionsOn(data, today, today)) {
+                        val ip = e.interestPortionDeducted(data, today)
                         if (ip > 0.0) {
                             Text(
                                 "含收益 +${wan(ip)}（各笔按自己的起息日计提）",
@@ -2148,6 +2166,7 @@ private fun fxSwitchHint(q: Quote, e: AssetEntry): String? =
 @Composable
 private fun EntryDialog(
     category: Category,
+    data: AppData,
     initial: AssetEntry?,
     settings: Settings,
     cashBalanceCny: Double,
@@ -2372,10 +2391,10 @@ private fun EntryDialog(
                         )
                     }
                     // v4.2：编辑里也能看到「最新的本金 + 收益」，不再只有原始本金一个数
-                    if (!isNew && d.accruesMonthly()) {
+                    if (!isNew && (d.accruesMonthly() || d.hasDeductionsOn(data, today, today))) {
                         val label = if (d.annualRate > 0.0 && d.interestMode != InterestMode.NONE) "当前本息" else "当前余额"
                         Text(
-                            "$label ≈ ${wan(d.currentValueCny(settings, today))}" +
+                            "$label ≈ ${wan(d.currentValueCnyDeducted(data, today, today))}" +
                                     "（本金 ${wan(d.costCny(settings))} + 收益 / 已发生新增）",
                             fontSize = 12.sp, lineHeight = 17.sp,
                             color = MaterialTheme.colorScheme.primary, style = moneyStyle
@@ -2531,7 +2550,7 @@ private fun EntryDialog(
                     val due = d.maturityDate()
                     val left = d.daysToMaturity(today)
                     val matured = due != null && left != null && left <= 0L
-                    val body = "≈ ${wan(d.maturityCny(settings, today))}"
+                    val body = "≈ ${wan(data.maturityCnyDeducted(d, today))}"
                     val head = when {
                         due == null -> "${yearsText(d.years)} 年后，本息合计"
                         matured -> "已于 $due 到期，本息合计"
@@ -2541,7 +2560,7 @@ private fun EntryDialog(
                     Text(
                         if (matured) head + body +
                                 (if (d.monthlyAdd > 0) "（每月新增已随到期停投）" else "")
-                        else head + body + "（现在 ${wan(d.currentValueCny(settings, today))}" +
+                        else head + body + "（现在 ${wan(d.currentValueCnyDeducted(data, today, today))}" +
                                 (if (d.monthlyAdd > 0) "，含每月新增 ${amountNum(d.monthlyAdd)} × $periods 期" else "") + "）",
                         fontSize = 12.sp, lineHeight = 17.sp, color = c.positive, style = moneyStyle
                     )
