@@ -20,7 +20,16 @@ import com.qoder.tangping.data.*
 import com.qoder.tangping.domain.FlowDuration
 import com.qoder.tangping.domain.FlowStart
 import com.qoder.tangping.domain.FlowWindowEdit
+import com.qoder.tangping.domain.EMERGENCY_PAGE_SIZE
+import com.qoder.tangping.domain.EmergencyQuery
+import com.qoder.tangping.domain.addEmergencyTxn
 import com.qoder.tangping.domain.canBeExpensePool
+import com.qoder.tangping.domain.emergencyFilter
+import com.qoder.tangping.domain.emergencyPageCount
+import com.qoder.tangping.domain.emergencyPageItems
+import com.qoder.tangping.domain.emergencyStats
+import com.qoder.tangping.domain.emergencyTxnProblem
+import com.qoder.tangping.domain.removeEmergencyTxn
 import com.qoder.tangping.domain.cashAccount
 import com.qoder.tangping.domain.computePlan
 import com.qoder.tangping.domain.currentValueCnyDeducted
@@ -119,6 +128,8 @@ fun CashflowScreen(repo: Repo) {
             onEdit = { editing = it; showExpense = true },
             onDelete = { deleting = it }
         )
+
+        EmergencyLedgerCard(repo, data, today)
 
         CardShell(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -561,4 +572,221 @@ private fun durationValueOf(item: CashFlowItem?): Double {
         FlowDuration.UNTIL_AGE -> item.endAge.toDouble()
         FlowDuration.FOREVER -> 0.0
     }
+}
+
+// ===== v4.5：应急资金台账 =====
+
+/**
+ * 应急资金台账卡片：动用记原因、回款有记录，笔笔可查；
+ * 关键字搜索（原因 / 备注 / 日期 / 金额）+ 类型筛选 + 每页 10 条的分页。
+ * 台账纯记账：不改资产数字、不进躺平推演（要真实减账走「额外支出」挂资金池）。
+ */
+@Composable
+private fun EmergencyLedgerCard(repo: Repo, data: AppData, today: LocalDate) {
+    val c = appColors
+    val stats = data.emergencyStats()
+    var query by remember { mutableStateOf("") }
+    var typeF by remember { mutableStateOf(0) }
+    var page by remember { mutableStateOf(0) }
+    var addFor by remember { mutableStateOf<Boolean?>(null) }
+    var deleting by remember { mutableStateOf<EmergencyTxn?>(null) }
+
+    val filtered = emergencyFilter(data.emergencyLedger, EmergencyQuery(query, typeF, page))
+    val pages = emergencyPageCount(filtered.size)
+    val shown = emergencyPageItems(filtered, page)
+
+    SectionCard(
+        title = "应急资金台账",
+        subtitle = "动用记原因、回款有记录 · 共 ${data.emergencyLedger.size} 笔",
+        icon = "🚨",
+        action = {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LinkText("记动用", onClick = { addFor = true }, color = c.negative)
+                LinkText("记回款", onClick = { addFor = false })
+            }
+        }
+    ) {
+        KeyRow("应急目标（配置里定）", wan(stats.target))
+        KeyRow("已动用 ${stats.spendCount} 笔", "−" + wan(stats.spent), color = c.negative)
+        KeyRow("已回款 ${stats.repayCount} 笔", "+" + wan(stats.repaid), color = c.positive)
+        KeyRow(
+            "净占用",
+            if (stats.netUsed >= 0) wan(stats.netUsed) else "−" + wan(-stats.netUsed),
+            bold = true
+        )
+        KeyRow("剩余可用", wan(stats.remaining), bold = true, color = c.heroTop)
+        if (stats.usedPct != null) {
+            Text(
+                "已用掉目标的 ${pct(stats.usedPct!!)}" +
+                        (if (stats.netUsed < 0) " · 回款比动用多 ${wan(-stats.netUsed)}，等于超额补回" else ""),
+                fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Text(
+            "台账只做记账与查询，不改资产数字、也不进躺平推演（推演里应急金仍按「预留 N 个月开销」算）。" +
+                    "要让这笔钱真实地从总资产里减掉，到下面的「额外支出」里再记一笔并挂上资金池，" +
+                    "两边各记各的、不会双扣。",
+            fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        TextFieldRow(query, { v -> query = v; page = 0 }, "搜索原因 / 备注 / 日期 / 金额")
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            Chip("全部（${data.emergencyLedger.size}）", typeF == 0) { typeF = 0; page = 0 }
+            Chip("动用 ${stats.spendCount}", typeF == 1) { typeF = 1; page = 0 }
+            Chip("回款 ${stats.repayCount}", typeF == 2) { typeF = 2; page = 0 }
+        }
+        Spacer(Modifier.height(4.dp))
+        if (filtered.isEmpty()) {
+            Text(
+                if (data.emergencyLedger.isEmpty()) "还没有台账记录 —— 点右上角「记动用 / 记回款」开始。"
+                else "没有符合「${query.trim()}」的记录（换关键字或切「全部」）。",
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        shown.forEach { t ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(30.dp).clip(CircleShape)
+                        .background(if (t.isExpense) c.negative.copy(alpha = 0.14f) else c.positive.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(if (t.isExpense) "−" else "＋", fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                        color = if (t.isExpense) c.negative else c.positive)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(t.reason, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        listOfNotNull(
+                            t.date,
+                            (t.note.ifBlank { null })?.let { "备注：$it" }
+                        ).joinToString(" · "),
+                        fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    (if (t.isExpense) "−" else "+") + wan(t.amount),
+                    fontSize = 15.sp, fontWeight = FontWeight.Bold, style = moneyStyle,
+                    color = if (t.isExpense) c.negative else c.positive
+                )
+                Spacer(Modifier.width(6.dp))
+                LinkText("删", onClick = { deleting = t }, color = MaterialTheme.colorScheme.error)
+            }
+            HorizontalDivider(color = c.grid, thickness = 0.7.dp)
+        }
+        if (pages > 1 || page > 0) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    enabled = page > 0,
+                    onClick = { page = (page - 1).coerceAtLeast(0) }
+                ) { Text("上一页", fontSize = 13.sp) }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "第 ${page.coerceAtMost(pages - 1) + 1} / $pages 页 · ${filtered.size} 条（每页 $EMERGENCY_PAGE_SIZE 条）",
+                    fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.weight(1f))
+                TextButton(
+                    enabled = page < pages - 1,
+                    onClick = { page = (page + 1).coerceAtMost(pages - 1) }
+                ) { Text("下一页", fontSize = 13.sp) }
+            }
+        }
+    }
+
+    addFor?.let { isExp ->
+        EmergencyTxnDialog(
+            isExpense = isExp,
+            today = today,
+            onDismiss = { addFor = null },
+            onSave = { t ->
+                repo.addEmergencyTxn(t)
+                addFor = null
+            }
+        )
+    }
+
+    deleting?.let { t ->
+        DeleteConfirm(
+            what = "这条应急台账记录",
+            detail = "「${t.reason}」 · ${if (t.isExpense) "动用" else "回款"} ${wan(t.amount)} · ${t.date}",
+            warning = "删除后汇总里的已动用 / 已回款会立即重算。这一步不能撤销。",
+            onConfirm = { repo.removeEmergencyTxn(t.id); deleting = null },
+            onDismiss = { deleting = null }
+        )
+    }
+}
+
+/** 记一笔弹窗：金额 + 原因（必填）+ 日期（默认今天）+ 备注 */
+@Composable
+private fun EmergencyTxnDialog(
+    isExpense: Boolean,
+    today: LocalDate,
+    onDismiss: () -> Unit,
+    onSave: (EmergencyTxn) -> Unit
+) {
+    val c = appColors
+    var amount by remember { mutableStateOf(0.0) }
+    var reason by remember { mutableStateOf("") }
+    var dateText by remember { mutableStateOf(today.toString()) }
+    var note by remember { mutableStateOf("") }
+    val problem = emergencyTxnProblem(amount, reason, dateText, today)
+    val touched = amount > 0.0 || reason.isNotBlank() || dateText != today.toString()
+    val reasonHint = if (isExpense) "如：住院自费段 / 家里漏水维修 / 车损免赔额" else "如：年终奖补回 / 理赔到账 / 结余归位"
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isExpense) "记一笔应急动用" else "记一笔应急回款") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                NumField(amount, { amount = it }, if (isExpense) "动用金额" else "回款金额", "元")
+                Spacer(Modifier.height(8.dp))
+                TextFieldRow(reason, { reason = it }, "原因（必填）", supporting = reasonHint)
+                Spacer(Modifier.height(8.dp))
+                TextFieldRow(dateText, { dateText = it }, "发生日期（如 2026-12-24）")
+                Row(Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState())) {
+                    Chip("今天", dateText == today.toString()) { dateText = today.toString() }
+                    Chip("昨天", dateText == today.minusDays(1).toString()) {
+                        dateText = today.minusDays(1).toString()
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                TextFieldRow(note, { note = it }, "备注（可选，如医院 / 保单号）")
+                if (touched && problem != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(problem, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (isExpense) "记下后「剩余可用」会减少这么多；资产页的数字不受影响（真实扣账请另在「额外支出」挂资金池）。"
+                    else "记下后「剩余可用」会补回这么多；回款比动用多时按超额显示。",
+                    fontSize = 11.sp, lineHeight = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = problem == null,
+                onClick = {
+                    onSave(
+                        EmergencyTxn(
+                            isExpense = isExpense,
+                            amount = amount,
+                            reason = reason.trim(),
+                            date = parseStartDate(dateText)!!.toString(),
+                            note = note.trim()
+                        )
+                    )
+                }
+            ) { Text("保存", fontWeight = FontWeight.Bold, color = if (isExpense) c.negative else c.positive) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }

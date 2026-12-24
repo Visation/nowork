@@ -739,8 +739,8 @@ private fun monthsToReach(
 /** 达标时间最多算 100 年，再久就没有参考意义了 */
 private const val MAX_MONTHS = 1200
 
-/** 应急基金：填了固定金额就用它，否则留 N 个月的家庭开销 */
-private fun emergencyOf(s: Settings): Double =
+/** 应急金目标额（元）：填了固定金额就用它，否则留 N 个月的家庭开销（v4.5 起公开给应急台账用） */
+fun emergencyOf(s: Settings): Double =
     if (s.emergencyFund > 0) s.emergencyFund else s.perCapitaMonthlyCost * s.householdSize * s.emergencyMonths
 
 /**

@@ -517,7 +517,29 @@ data class AppData(
     val entries: List<AssetEntry> = emptyList(),
     val cashFlows: List<CashFlowItem> = emptyList(),
     /** 各只股票的周初 / 月初 / 年初基准价缓存（v2.4），旧 JSON 没有这个键就是空表 */
-    val baselines: List<PriceBaseline> = emptyList()
+    val baselines: List<PriceBaseline> = emptyList(),
+    /** 应急资金台账（v4.5）：每笔动用 / 回款都留痕，旧 JSON 没有这个键就是空表 */
+    val emergencyLedger: List<EmergencyTxn> = emptyList()
+)
+
+/**
+ * 一笔应急资金流水（v4.5）：动用（isExpense = true）或回款（false），
+ * 必填原因，金额单位元（人民币）。台账只做记账与查询（统计目标 / 已用 / 已回 / 剩余），
+ * 不自动改动资产条目或躺平推演 —— 要让资产数字真实变小，请在「收支」把这笔支出挂上资金池。
+ */
+@Serializable
+data class EmergencyTxn(
+    val id: String = newId(),
+    /** true = 应急动用（支出），false = 回款（补回） */
+    val isExpense: Boolean,
+    /** 金额（元，正数） */
+    val amount: Double,
+    /** 原因（如「住院自费段」「家里漏水维修」「年终奖补回」） */
+    val reason: String,
+    /** 发生日期（yyyy-MM-dd） */
+    val date: String,
+    /** 备注（可选） */
+    val note: String = ""
 )
 
 /**
