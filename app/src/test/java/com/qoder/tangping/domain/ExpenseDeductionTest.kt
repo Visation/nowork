@@ -271,4 +271,62 @@ class ExpenseDeductionTest {
             cashFlows = listOf(outgo(1000.0, poolId = "stk")))
         assertTrue(ds.poolDeductions("stk", today).isEmpty())
     }
+
+    // ===== 7. 推演去重（v4.4 补丁）：挂池支出只计「今天之后还会发生的」 =====
+
+    @Test
+    fun pendingOccurrencesOnlyCountFuturePeriods() {
+        val m = outgo(1000.0, start = "2026-10-01")
+        // 块 0 = 2026-12 .. 2027-11：已扣的 10/11/12-01 不算，剩 2027-01..11 共 11 期
+        assertEquals(11, m.pendingOccurrences(0, today, 30))
+        // 块 1 = 2027-12 .. 2028-11：整块 12 期
+        assertEquals(12, m.pendingOccurrences(1, today, 30))
+        // 起始日在本月但还没到（12-20 > 今天 12-16）：本期照计 —— 块 0 从 2026-12-20 起整块 12 期
+        assertEquals(12, outgo(1000.0, start = "2026-12-20").pendingOccurrences(0, today, 30))
+        // 起始日已过（本月 1 号扣完了）：本期不再计
+        assertEquals(0, outgo(1000.0, start = "2026-10-01").pendingDates(today, 30, LocalDate.of(2026, 12, 31)).size)
+        // 一次性：已扣完 → 0；未来 → 落在它的月份块里
+        assertEquals(0, outgo(5000.0, FlowCycle.ONCE, start = "2026-05-05").pendingOccurrences(0, today, 30))
+        val onceFuture = outgo(5000.0, FlowCycle.ONCE, start = "2027-03-01")
+        assertEquals(1, onceFuture.pendingOccurrences(0, today, 30))
+        assertEquals(0, onceFuture.pendingOccurrences(1, today, 30))
+    }
+
+    @Test
+    fun yearlyAndMonthlyCalibersAgreeForPoolItems() {
+        val item = outgo(1000.0, start = "2026-10-01")
+        val ids = setOf(item.id)
+        val net = savingsNetPerMonth(s, 0.0, listOf(item), 72, ids, today)
+        for (y in 0..5) {
+            val monthSum = (12 * y until 12 * (y + 1)).sumOf { net[it] }
+            val yearSum = netFlowYear(listOf(item), s.currentAge, y, ids, today) *
+                    (1.0 + s.inflation / 100.0).pow(y + 1)
+            assertEquals("块 $y 逐月求和必须等于逐年净额", yearSum, monthSum, 1e-6)
+        }
+        // 不挂池 = 老口径原样（每月 1000 → 整年 12000）
+        assertEquals(-12_000.0, netFlowYear(listOf(outgo(1000.0, start = "2026-10-01").copy(sourceEntryId = "")), 30, 0), 1e-9)
+    }
+
+    @Test
+    fun planDoesNotDoubleCountAlreadyDeductedMonths() {
+        val f = fund(amount = 200_000.0)
+        val item = outgo(10_000.0, start = "2026-06-01") // 6..12 月 1 号共 7 期已扣（含 12-01 ≤ 今天）
+        val linked = dataOf(f, item)
+        val unlinked = AppData(settings = s, entries = listOf(f),
+            cashFlows = listOf(item.copy(sourceEntryId = "")))
+        assertEquals(7, linked.poolDeductions(f.id, today).size)
+
+        val pl = computePlan(linked, today)
+        val pu = computePlan(unlinked, today)
+        assertEquals("资产基数只差真实扣掉的 7 万", pu.totalNow - 70_000.0, pl.totalNow, 1e-6)
+        // 推演本年块（2026-12 .. 2027-11）：挂池后只计 2027-01..11 的 11 期，
+        // 已扣的 12-01 不再重复；不挂池仍是整块 12 期
+        assertEquals(-110_000.0,
+            netFlowYear(linked.cashFlows, s.currentAge, 0, linked.poolDeductedFlowIds(), today), 1e-6)
+        assertEquals(-120_000.0, netFlowYear(unlinked.cashFlows, s.currentAge, 0), 1e-6)
+        // 去重后：躺平判据不会被「同一年的房租扣两遍」压得更狠 ——
+        // 挂池版本的 drawable 恰低 7 万，而首月可取不该为那 7 万再打折
+        assertTrue("挂池条目照常进 poolIds", linked.poolDeductedFlowIds().contains(item.id))
+        assertFalse("不挂池不进出重集", unlinked.poolDeductedFlowIds().contains(item.id))
+    }
 }

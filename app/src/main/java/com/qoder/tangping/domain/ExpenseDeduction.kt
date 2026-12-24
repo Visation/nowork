@@ -225,3 +225,60 @@ fun AssetEntry.interestPortionDeducted(data: AppData, today: LocalDate): Double 
             data.deductedSoFar(id, today).second / fx).coerceAtLeast(0.0)
     return (v - netPrincipal).coerceAtLeast(0.0)
 }
+
+// ===== v4.4 去重补丁：挂池支出在推演里只计「今天之后还会发生的」 =====
+
+/** 这条支出是否已经真实挂池滚扣（与 poolDeductions 同一套成立条件） */
+fun AppData.isPoolDeducted(f: CashFlowItem): Boolean {
+    if (f.isIncome || f.sourceEntryId.isBlank() || f.monthlyAmount <= 0.0) return false
+    val pool = entries.firstOrNull { it.id == f.sourceEntryId } ?: return false
+    if (!pool.canBeExpensePool()) return false
+    if (fxToCny(pool.currency, settings) <= 0.0) return false
+    return parseStartDate(f.deductStart) != null
+}
+
+/** 挂池滚扣中的支出条目 id 集合 —— 推演按「只计未来」去重，防止本年已扣月份再扣一遍 */
+fun AppData.poolDeductedFlowIds(): Set<String> =
+    cashFlows.filter { isPoolDeducted(it) }.map { it.id }.toSet()
+
+/**
+ * 今天之后还没发生的扣款日：起始日按周期往后排，只取晚于 [today]、不晚于 [horizon] 的日期；
+ * 年龄闸门按发生日的估岁（[currentAge] 锚在 [today]）逐年判，一次性只看日期。
+ * 账本已扣的期数不在这里出现 —— 它们已经真实减少了资产基数，推演再扣就是双算。
+ */
+internal fun CashFlowItem.pendingDates(today: LocalDate, currentAge: Int, horizon: LocalDate): List<LocalDate> {
+    val start = parseStartDate(deductStart) ?: return emptyList()
+    if (monthlyAmount <= 0.0) return emptyList()
+    if (cycle == FlowCycle.ONCE)
+        return if (start.isAfter(today) && !start.isAfter(horizon)) listOf(start) else emptyList()
+    val step = cycle.stepMonths()
+    if (step <= 0) return emptyList()
+    val out = ArrayList<LocalDate>()
+    var k = 0L
+    while (k < 1200L) {
+        val d = start.plusMonths(k * step)
+        if (d.isAfter(horizon)) break
+        if (d.isAfter(today)) {
+            val ageOn = currentAge + Math.floorDiv(ChronoUnit.MONTHS.between(today, d).toInt(), 12)
+            if (activeAt(ageOn)) out.add(d)
+        }
+        k++
+    }
+    return out
+}
+
+/**
+ * 这笔挂池支出在「距今第 yearIdx 个 12 月块」里还剩几期没扣。
+ * 块界与 [savingsNetPerMonth] / [netFlowYear] 同一年份口径（从今天所在自然月起算），
+ * 保证「逐月求和 == 逐年净额」这条不变量对挂池条目同样成立。
+ */
+fun CashFlowItem.pendingOccurrences(yearIdx: Int, today: LocalDate, currentAge: Int): Int {
+    val blockEnd = today.withDayOfMonth(1).plusMonths((yearIdx + 1) * 12L).minusDays(1)
+    return pendingDates(today, currentAge, blockEnd).count { d ->
+        monthOffset(d, today) / 12 == yearIdx
+    }
+}
+
+/** 发生日落在距今第几个自然月（0 = 本月） */
+internal fun monthOffset(d: LocalDate, today: LocalDate): Int =
+    (d.year - today.year) * 12 + (d.monthValue - today.monthValue)

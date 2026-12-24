@@ -587,7 +587,9 @@ private fun sustainableMonthlyDraw(
     emergency: Double,
     flows: List<CashFlowItem>,
     years: Int,
-    emergencyTarget0: Double
+    emergencyTarget0: Double,
+    poolIds: Set<String> = emptySet(),
+    poolToday: LocalDate? = null
 ): Double {
     if (years <= 0 || free0 <= 0.0) return 0.0
     val gr = s.annualReturn / 100.0
@@ -597,7 +599,8 @@ private fun sustainableMonthlyDraw(
         s = s, startAge = startAge, yearsFromToday = yearsFromToday,
         free0 = free0, kid0 = kid0, emergency = emergency,
         monthlyDraw = draw, flows = flows, years = years,
-        withSeries = false, emergencyTarget0 = emergencyTarget0
+        withSeries = false, emergencyTarget0 = emergencyTarget0,
+        poolIds = poolIds, poolToday = poolToday
     ).minFree >= 0.0
 
     val analytic = monthlyPayment(free0, years, gr, gi)
@@ -642,11 +645,20 @@ private const val DRAW_SEARCH_CEILING = 100_000_000.0
  * 必须共用同一笔钱。[CashFlowItem.amountAtMonth] 全年求和恒等于这里，所以两条口径在任何一年都对得上，
  * 测试也是按这条不变量断言的（`monthlyAndYearlyCalibersAgreeOnEveryYear`）。
  */
-internal fun netFlowYear(flows: List<CashFlowItem>, currentAge: Int, y: Int): Double {
+internal fun netFlowYear(
+    flows: List<CashFlowItem>,
+    currentAge: Int,
+    y: Int,
+    poolIds: Set<String> = emptySet(),
+    today: LocalDate? = null
+): Double {
     val age = currentAge + y
     var sum = 0.0
     flows.forEach { f ->
-        val a = f.annualAmountIn(age, currentAge)
+        // v4.4 去重：挂池支出的已扣期数已经真实减少了资产基数，推演只计还没发生的期数
+        val a = if (today != null && f.id in poolIds)
+            f.pendingOccurrences(y, today, currentAge) * f.monthlyAmount
+        else f.annualAmountIn(age, currentAge)
         if (a != 0.0) sum += if (f.isIncome) a else -a
     }
     return sum
@@ -670,13 +682,25 @@ internal fun savingsNetPerMonth(
     s: Settings,
     monthlyAdd: Double,
     flows: List<CashFlowItem>,
-    months: Int
+    months: Int,
+    poolIds: Set<String> = emptySet(),
+    today: LocalDate? = null
 ): DoubleArray {
     val n = months.coerceAtLeast(0)
     val net = DoubleArray(n) { monthlyAdd }
     if (flows.isEmpty() || n <= 0) return net
     val gi = s.inflation / 100.0
     flows.forEach { f ->
+        if (today != null && f.id in poolIds) {
+            // v4.4 去重：只把「今天之后还没扣」的期数落进当月格子，账本扣过的不再重复
+            f.pendingDates(today, s.currentAge, today.plusMonths(n.toLong()))
+                .forEach { d ->
+                    val m = monthOffset(d, today)
+                    if (m in 0 until n)
+                        net[m] -= f.monthlyAmount * (1.0 + gi).pow(m / 12 + 1)
+                }
+            return@forEach
+        }
         for (m in 0 until n) {
             val a = f.amountAtMonth(m, s.currentAge)
             if (a != 0.0) net[m] += (if (f.isIncome) a else -a) * (1.0 + gi).pow(m / 12 + 1)
@@ -758,6 +782,9 @@ private fun project(
     years: Int,
     yearlyAdd: Double = 0.0,
     withSeries: Boolean = true,
+    /** v4.4 去重：挂池支出的 id 与「今天」，推演只计还没扣的期数 */
+    poolIds: Set<String> = emptySet(),
+    poolToday: LocalDate? = null,
     /** 「N 个月开销」这个应急金标准在**今天**值多少钱；池子起点可能已经滚过几年，标准要按距今年上浮 */
     emergencyTarget0: Double = emergency
 ): Projection {
@@ -788,7 +815,7 @@ private fun project(
         // v3.3：年额再按「起始时间 / 持续时长」折算成真正走账的那几个月（annualAmountIn 带 currentAge 那一式），
         // 所以「半年后开始、还 6 个月」的支出只按 6 个月计费，不会算成整年 12 个月。
         val ageThisYear = startAge + t - 1
-        val yearFlow = netFlowYear(flows, s.currentAge, ageThisYear - s.currentAge)
+        val yearFlow = netFlowYear(flows, s.currentAge, ageThisYear - s.currentAge, poolIds, poolToday)
         val netExtra = yearFlow * infl
         // v3.0：yearFlow 已经在下面从本金走账了，这里只比「生活费那一刀取多少够不够」，
         // 再把 yearFlow 加一遍就是同一笔钱扣两次（v2.9 的反推天文数字的一半来源）。
@@ -870,7 +897,8 @@ fun computePlan(data: AppData, today: LocalDate = LocalDate.now()): Plan {
     // 这才真正进了「几岁够上目标线」。数组备到攒钱曲线最多要画的 61 年，达标判定仍只到规划年龄。
     val savingsNet = savingsNetPerMonth(
         s, cx.monthlyAdd, cx.flows,
-        maxOf(yearsPlanned, ACCUM_MAX_YEARS + 1) * 12
+        maxOf(yearsPlanned, ACCUM_MAX_YEARS + 1) * 12,
+        cx.poolIds, today
     )
 
     val monthsToTarget = monthsToReach(
@@ -998,6 +1026,9 @@ private class Ctx(
     val extraExpense: Double,
     /** 全部额外收支（含起止年龄），逐年推演时按那一年的年龄筛 */
     val flows: List<CashFlowItem>,
+    /** 挂池真实滚扣中的支出 id（v4.4 去重）+ 账本的「今天」基准 */
+    val poolIds: Set<String> = emptySet(),
+    val today: LocalDate? = null,
     val emergency: Double,
     val kidTotal: Double,
     val drawable: Double,
@@ -1047,6 +1078,8 @@ private fun ctxOf(data: AppData, today: LocalDate): Ctx {
         extraIncome = data.cashFlows.filter { it.isIncome && it.activeAtMonth(0, s.currentAge) }.sumOf { it.monthlyRunRate },
         extraExpense = data.cashFlows.filter { !it.isIncome && it.activeAtMonth(0, s.currentAge) }.sumOf { it.monthlyRunRate },
         flows = data.cashFlows,
+        poolIds = data.poolDeductedFlowIds(),
+        today = today,
         emergency = emergency,
         kidTotal = kidTotal,
         drawable = (totalNow - emergency - kidTotal).coerceAtLeast(0.0),
@@ -1074,14 +1107,15 @@ private fun check(
     // 但只在它自己的起止年龄内算，退休金不会 40 岁就到账，房贷也不会还一辈子。
     // v3.0：金额按各自周期折成那一年的年额再摊回月均（一次性只在发生那年有数），只作说明用 ——
     // 这些钱在下面已经按年额走过本金账了，不能再加到「可花」上。
-    val netExtraAtStart = netFlowYear(cx.flows, s.currentAge, age - s.currentAge) / 12.0
+    val netExtraAtStart = netFlowYear(cx.flows, s.currentAge, age - s.currentAge, cx.poolIds, cx.today) / 12.0
 
     // 攒钱阶段：把同样的三池模型往前推到 startAge，那年手上到底有多少钱就是多少
     val pre = if (o > 0) project(
         s = s, startAge = s.currentAge, yearsFromToday = 0,
         free0 = cx.drawable, kid0 = cx.kidTotal, emergency = cx.emergency,
         monthlyDraw = 0.0, flows = cx.flows, years = o,
-        yearlyAdd = monthlyAdd * 12 + extraYearly, withSeries = false
+        yearlyAdd = monthlyAdd * 12 + extraYearly, withSeries = false,
+        poolIds = cx.poolIds, poolToday = cx.today
     ) else null
 
     val freeAtStart = (pre?.freeEnd ?: cx.drawable).coerceAtLeast(0.0)
@@ -1092,7 +1126,8 @@ private fun check(
     val monthlyFirst = sustainableMonthlyDraw(
         s = s, startAge = age, yearsFromToday = o,
         free0 = freeAtStart, kid0 = kidAtStart, emergency = emergencyAtStart,
-        flows = cx.flows, years = years, emergencyTarget0 = cx.emergency
+        flows = cx.flows, years = years, emergencyTarget0 = cx.emergency,
+        poolIds = cx.poolIds, poolToday = cx.today
     )
 
     val infl = (1.0 + gi).pow(o)
@@ -1116,7 +1151,8 @@ private fun check(
         flows = cx.flows,
         years = years,
         withSeries = withSeries,
-        emergencyTarget0 = cx.emergency
+        emergencyTarget0 = cx.emergency,
+        poolIds = cx.poolIds, poolToday = cx.today
     )
     return LieFlatCheck(
         startAge = age, yearsFromNow = o, assets = assets,
@@ -1173,7 +1209,8 @@ private fun lifetimeSeries(cx: Ctx, startAge: Int, draw: LieFlatCheck): List<Yea
         s = cx.s, startAge = cx.s.currentAge, yearsFromToday = 0,
         free0 = cx.drawable, kid0 = cx.kidTotal, emergency = cx.emergency,
         monthlyDraw = 0.0, flows = cx.flows, years = o,
-        yearlyAdd = cx.monthlyAdd * 12, withSeries = true
+        yearlyAdd = cx.monthlyAdd * 12, withSeries = true,
+        poolIds = cx.poolIds, poolToday = cx.today
     )
     // 攒钱段最后一年和支取段第一年是同一个点，留后者
     return pre.series.dropLast(1) + draw.series

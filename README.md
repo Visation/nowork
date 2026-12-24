@@ -6,7 +6,7 @@
 
 - 包名 `com.qoder.tangping`（v1.4 由「躺平计划」改名，包名没变，可直接覆盖安装、数据不动）
 - 最低 Android 8.0（API 26），目标 API 35
-- 当前版本 **v4.4（versionCode 40）**
+- 当前版本 **v4.4.1（versionCode 41）**
 - 技术栈：Kotlin + Jetpack Compose (Material 3) + kotlinx.serialization
 - **零第三方图表 / 数据库 / 网络框架**：所有图表都是 Compose Canvas 手绘
 

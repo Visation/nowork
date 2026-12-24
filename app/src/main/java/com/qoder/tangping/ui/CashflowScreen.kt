@@ -407,7 +407,8 @@ private fun FlowDialog(
                             deductStart, { deductStart = it },
                             "扣款起始日（留空 = 保存当天起扣）",
                             supporting = dsErr?.let { "⚠ $it" } ?:
-                                "这笔支出从这天起真实从池子里走账；池子卡片上会显示「已扣 N 笔」"
+                                "这笔支出从这天起真实从池子里走账；已扣掉的期数不会在躺平推演里重复再扣，" +
+                                        "推演只扣今天之后还要发生的，池子卡片上会显示「已扣 N 笔」"
                         )
                         Row(Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState())) {
                             Chip("今天", deductStart == today.toString()) { deductStart = today.toString() }
